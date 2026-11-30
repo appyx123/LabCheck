@@ -1,5 +1,8 @@
 .env
+.env.*
+!.env.example
 .dev.vars
+.dev.vars.*
 hasil/
 node_modules/
 dist/
@@ -8,3 +11,9 @@ local.db
 local.db-shm
 local.db-wal
 *.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.pem
+*.key

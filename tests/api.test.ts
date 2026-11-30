@@ -1029,4 +1029,135 @@ describe('LabCheck Full API (Auth, Isolation, Manual + ICLabs Sync, Board, Recap
     ).json();
     expect(listRes.reports).toHaveLength(1);
   });
+
+  it('orders modules and reports by most recently updated or opened while keeping recap order chronological', async () => {
+    const u = await registerUser('Asisten Urut', 'recent@lab.ac.id');
+    const cls = (
+      await (
+        await app.request('/api/classes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+          body: JSON.stringify({ title: 'Pemrograman Lanjut' }),
+        })
+      ).json()
+    ).class;
+
+    await app.request(`/api/classes/${cls.id}/students`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+      body: JSON.stringify({ nim: '13020240001', name: 'Dina' }),
+    });
+
+    const waitTick = () => new Promise((r) => setTimeout(r, 15));
+
+    // Create Modul 1 then Modul 2 -> Modul 2 is newest so appears first
+    const m1 = (
+      await (
+        await app.request(`/api/classes/${cls.id}/modules`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+          body: JSON.stringify({ title: 'Modul 1', taskCount: 4 }),
+        })
+      ).json()
+    ).module;
+    await waitTick();
+    const m2 = (
+      await (
+        await app.request(`/api/classes/${cls.id}/modules`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+          body: JSON.stringify({ title: 'Modul 2', taskCount: 4 }),
+        })
+      ).json()
+    ).module;
+
+    const modsBefore = (
+      await (
+        await app.request(`/api/classes/${cls.id}/modules`, { headers: { Cookie: u.cookie } })
+      ).json()
+    ).modules;
+    expect(modsBefore.map((m: { id: string }) => m.id)).toEqual([m2.id, m1.id]);
+
+    // Opening Modul 1 board bumps Modul 1 to the top
+    await waitTick();
+    await app.request(`/api/modules/${m1.id}/board`, { headers: { Cookie: u.cookie } });
+    const modsAfterOpen = (
+      await (
+        await app.request(`/api/classes/${cls.id}/modules`, { headers: { Cookie: u.cookie } })
+      ).json()
+    ).modules;
+    expect(modsAfterOpen.map((m: { id: string }) => m.id)).toEqual([m1.id, m2.id]);
+
+    // Recap still keeps chronological order [m1, m2]
+    const taskRecap = await (
+      await app.request(`/api/classes/${cls.id}/recap`, { headers: { Cookie: u.cookie } })
+    ).json();
+    expect(taskRecap.modules.map((m: { id: string }) => m.id)).toEqual([m1.id, m2.id]);
+
+    // Create Laporan 1 then Laporan 2 -> Laporan 2 is newest so appears first
+    const r1 = (
+      await (
+        await app.request(`/api/classes/${cls.id}/reports`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+          body: JSON.stringify({ title: 'Laporan 1' }),
+        })
+      ).json()
+    ).report;
+    await waitTick();
+    const r2 = (
+      await (
+        await app.request(`/api/classes/${cls.id}/reports`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+          body: JSON.stringify({ title: 'Laporan 2' }),
+        })
+      ).json()
+    ).report;
+
+    const repsBefore = (
+      await (
+        await app.request(`/api/classes/${cls.id}/reports`, { headers: { Cookie: u.cookie } })
+      ).json()
+    ).reports;
+    expect(repsBefore.map((r: { id: string }) => r.id)).toEqual([r2.id, r1.id]);
+
+    // Opening Laporan 1 board bumps Laporan 1 to the top
+    await waitTick();
+    await app.request(`/api/reports/${r1.id}/board`, { headers: { Cookie: u.cookie } });
+    const repsAfterOpen = (
+      await (
+        await app.request(`/api/classes/${cls.id}/reports`, { headers: { Cookie: u.cookie } })
+      ).json()
+    ).reports;
+    expect(repsAfterOpen.map((r: { id: string }) => r.id)).toEqual([r1.id, r2.id]);
+
+    // Reports recap still keeps chronological order [r1, r2]
+    const repRecap = await (
+      await app.request(`/api/classes/${cls.id}/reports-recap`, { headers: { Cookie: u.cookie } })
+    ).json();
+    expect(repRecap.reports.map((r: { id: string }) => r.id)).toEqual([r1.id, r2.id]);
+
+    // Concurrent bulk student imports with identical NIMs do not fail with UNIQUE errors
+    const dupPayload = JSON.stringify({
+      students: [
+        { nim: '13020240010', name: 'Eka' },
+        { nim: '13020240011', name: 'Fajar' },
+      ],
+    });
+    const [impA, impB] = await Promise.all([
+      app.request(`/api/classes/${cls.id}/students/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+        body: dupPayload,
+      }),
+      app.request(`/api/classes/${cls.id}/students/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: u.cookie },
+        body: dupPayload,
+      }),
+    ]);
+    expect(impA.status).toBe(200);
+    expect(impB.status).toBe(200);
+  });
 });

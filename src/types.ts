@@ -46,6 +46,7 @@ export interface ModuleItem {
   pointsPerTask: number;
   orderIndex: number;
   createdAt?: string;
+  updatedAt?: string;
   studentCount?: number;
   completedAllCount?: number;
   averageScore?: number;
@@ -149,6 +150,7 @@ export interface ReportItem {
   reportDate?: string | null;
   orderIndex: number;
   createdAt?: string;
+  updatedAt?: string;
   studentCount?: number;
   submittedCount?: number;
   percentage?: number;

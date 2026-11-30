@@ -364,6 +364,7 @@ async function buildReportsWithStats(
       reportDate: r.reportDate ?? null,
       orderIndex: r.orderIndex,
       createdAt: r.createdAt.toISOString(),
+      updatedAt: (r.updatedAt ?? r.createdAt).toISOString(),
       studentCount,
       submittedCount,
       percentage,
@@ -417,6 +418,7 @@ async function buildModulesWithStats(
       pointsPerTask: pointsPerTask(m.taskCount),
       orderIndex: m.orderIndex,
       createdAt: m.createdAt.toISOString(),
+      updatedAt: (m.updatedAt ?? m.createdAt).toISOString(),
       studentCount,
       completedAllCount: stats.fullCount,
       averageScore,
@@ -485,10 +487,19 @@ async function upsertStudentsBatch(
     }
   }
 
-  // Multi-row bulk insert per chunk -> 1 subrequest per 80 rows (Cloudflare Workers 50-subrequest friendly)
+  // Multi-row bulk upsert per chunk -> 1 subrequest per 80 rows & safe under concurrent sync/import
   for (let i = 0; i < toInsert.length; i += INSERT_CHUNK_SIZE) {
     const chunk = toInsert.slice(i, i + INSERT_CHUNK_SIZE);
-    await db.insert(students).values(chunk);
+    await db
+      .insert(students)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [students.classId, students.nim],
+        set: {
+          name: sql`excluded.name`,
+          status: sql`excluded.status`,
+        },
+      });
   }
 
   // Pipelined batch updates -> 1 subrequest per 50 updates
@@ -661,7 +672,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
     const classIds = memberRows.map((row) => row.cls.id);
 
-    const [studentCounts, moduleCounts, memberCounts] = await Promise.all([
+    const [studentCounts, moduleCounts, memberCounts] = await db.batch([
       db
         .select({
           classId: students.classId,
@@ -851,7 +862,7 @@ export function createApp(options: CreateAppOptions = {}) {
     const { cls, role } = access;
 
     const [[{ count: studentCount }], [{ count: memberCount }], modRows, repRows] =
-      await Promise.all([
+      await db.batch([
         db
           .select({ count: sql<number>`count(*)` })
           .from(students)
@@ -864,12 +875,18 @@ export function createApp(options: CreateAppOptions = {}) {
           .select()
           .from(modules)
           .where(eq(modules.classId, classId))
-          .orderBy(asc(modules.orderIndex), asc(modules.createdAt)),
+          .orderBy(
+            desc(sql`coalesce(${modules.updatedAt}, ${modules.createdAt})`),
+            desc(modules.createdAt)
+          ),
         db
           .select()
           .from(reports)
           .where(eq(reports.classId, classId))
-          .orderBy(asc(reports.orderIndex), asc(reports.createdAt)),
+          .orderBy(
+            desc(sql`coalesce(${reports.updatedAt}, ${reports.createdAt})`),
+            desc(reports.createdAt)
+          ),
       ]);
 
     const studentCountNum = Number(studentCount);
@@ -1440,12 +1457,15 @@ export function createApp(options: CreateAppOptions = {}) {
     const access = await getClassWithMembership(db, classId, user.id);
     if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
 
-    const [modRows, [{ count: studentCountRaw }]] = await Promise.all([
+    const [modRows, [{ count: studentCountRaw }]] = await db.batch([
       db
         .select()
         .from(modules)
         .where(eq(modules.classId, classId))
-        .orderBy(asc(modules.orderIndex), asc(modules.createdAt)),
+        .orderBy(
+          desc(sql`coalesce(${modules.updatedAt}, ${modules.createdAt})`),
+          desc(modules.createdAt)
+        ),
       db
         .select({ count: sql<number>`count(*)` })
         .from(students)
@@ -1483,6 +1503,7 @@ export function createApp(options: CreateAppOptions = {}) {
       taskCount,
       orderIndex,
       createdAt,
+      updatedAt: createdAt,
     });
 
     return c.json(
@@ -1496,6 +1517,7 @@ export function createApp(options: CreateAppOptions = {}) {
           pointsPerTask: pointsPerTask(taskCount),
           orderIndex,
           createdAt: createdAt.toISOString(),
+          updatedAt: createdAt.toISOString(),
         },
       },
       201
@@ -1517,10 +1539,11 @@ export function createApp(options: CreateAppOptions = {}) {
     const nextTaskCount = data.taskCount !== undefined ? data.taskCount : row.mod.taskCount;
     const nextModuleDate =
       data.moduleDate !== undefined ? data.moduleDate : (row.mod.moduleDate ?? null);
+    const updatedAt = new Date();
 
     await db
       .update(modules)
-      .set({ title: nextTitle, taskCount: nextTaskCount, moduleDate: nextModuleDate })
+      .set({ title: nextTitle, taskCount: nextTaskCount, moduleDate: nextModuleDate, updatedAt })
       .where(eq(modules.id, moduleId));
 
     // FR-MOD-03: Jika jumlah tugas diperkecil, hapus task_completions > taskCount baru
@@ -1545,6 +1568,7 @@ export function createApp(options: CreateAppOptions = {}) {
         pointsPerTask: pointsPerTask(nextTaskCount),
         orderIndex: row.mod.orderIndex,
         createdAt: row.mod.createdAt.toISOString(),
+        updatedAt: updatedAt.toISOString(),
       },
     });
   });
@@ -1574,24 +1598,32 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Modul tidak ditemukan.' }, 404);
     }
 
-    const [studentRows, completionRows, [{ count: memberCountRaw }]] = await Promise.all([
-      db
-        .select()
-        .from(students)
-        .where(eq(students.classId, row.cls.id))
-        .orderBy(asc(students.nim)),
-      db
-        .select({
-          studentId: taskCompletions.studentId,
-          taskNumber: taskCompletions.taskNumber,
-        })
-        .from(taskCompletions)
-        .where(eq(taskCompletions.moduleId, moduleId)),
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(classMembers)
-        .where(eq(classMembers.classId, row.cls.id)),
-    ]);
+    const isInitialOpen = !c.req.header('if-none-match');
+    const selectStudents = db
+      .select()
+      .from(students)
+      .where(eq(students.classId, row.cls.id))
+      .orderBy(asc(students.nim));
+    const selectCompletions = db
+      .select({
+        studentId: taskCompletions.studentId,
+        taskNumber: taskCompletions.taskNumber,
+      })
+      .from(taskCompletions)
+      .where(eq(taskCompletions.moduleId, moduleId));
+    const selectMembers = db
+      .select({ count: sql<number>`count(*)` })
+      .from(classMembers)
+      .where(eq(classMembers.classId, row.cls.id));
+
+    const [studentRows, completionRows, [{ count: memberCountRaw }]] = isInitialOpen
+      ? await db.batch([
+          selectStudents,
+          selectCompletions,
+          selectMembers,
+          db.update(modules).set({ updatedAt: new Date() }).where(eq(modules.id, moduleId)),
+        ])
+      : await db.batch([selectStudents, selectCompletions, selectMembers]);
 
     const completionsMap: Record<string, number[]> = {};
     for (const st of studentRows) completionsMap[st.id] = [];
@@ -1672,29 +1704,36 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Praktikan tidak ditemukan di kelas ini.' }, 404);
     }
 
+    const now = new Date();
     if (completed) {
-      await db
-        .insert(taskCompletions)
-        .values({
-          id: newId(),
-          moduleId,
-          studentId,
-          taskNumber,
-          completedAt: new Date(),
-        })
-        .onConflictDoNothing({
-          target: [taskCompletions.moduleId, taskCompletions.studentId, taskCompletions.taskNumber],
-        });
+      await db.batch([
+        db
+          .insert(taskCompletions)
+          .values({
+            id: newId(),
+            moduleId,
+            studentId,
+            taskNumber,
+            completedAt: now,
+          })
+          .onConflictDoNothing({
+            target: [taskCompletions.moduleId, taskCompletions.studentId, taskCompletions.taskNumber],
+          }),
+        db.update(modules).set({ updatedAt: now }).where(eq(modules.id, moduleId)),
+      ]);
     } else {
-      await db
-        .delete(taskCompletions)
-        .where(
-          and(
-            eq(taskCompletions.moduleId, moduleId),
-            eq(taskCompletions.studentId, studentId),
-            eq(taskCompletions.taskNumber, taskNumber)
-          )
-        );
+      await db.batch([
+        db
+          .delete(taskCompletions)
+          .where(
+            and(
+              eq(taskCompletions.moduleId, moduleId),
+              eq(taskCompletions.studentId, studentId),
+              eq(taskCompletions.taskNumber, taskNumber)
+            )
+          ),
+        db.update(modules).set({ updatedAt: now }).where(eq(modules.id, moduleId)),
+      ]);
     }
 
     return c.json({ ok: true, studentId, taskNumber, completed });
@@ -1715,8 +1754,8 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Praktikan tidak ditemukan di kelas ini.' }, 404);
     }
 
+    const now = new Date();
     if (completed) {
-      const now = new Date();
       const values = Array.from({ length: row.mod.taskCount }, (_, idx) => ({
         id: newId(),
         moduleId,
@@ -1724,21 +1763,27 @@ export function createApp(options: CreateAppOptions = {}) {
         taskNumber: idx + 1,
         completedAt: now,
       }));
-      await db
-        .insert(taskCompletions)
-        .values(values)
-        .onConflictDoNothing({
-          target: [taskCompletions.moduleId, taskCompletions.studentId, taskCompletions.taskNumber],
-        });
+      await db.batch([
+        db
+          .insert(taskCompletions)
+          .values(values)
+          .onConflictDoNothing({
+            target: [taskCompletions.moduleId, taskCompletions.studentId, taskCompletions.taskNumber],
+          }),
+        db.update(modules).set({ updatedAt: now }).where(eq(modules.id, moduleId)),
+      ]);
     } else {
-      await db
-        .delete(taskCompletions)
-        .where(
-          and(
-            eq(taskCompletions.moduleId, moduleId),
-            eq(taskCompletions.studentId, studentId)
-          )
-        );
+      await db.batch([
+        db
+          .delete(taskCompletions)
+          .where(
+            and(
+              eq(taskCompletions.moduleId, moduleId),
+              eq(taskCompletions.studentId, studentId)
+            )
+          ),
+        db.update(modules).set({ updatedAt: now }).where(eq(modules.id, moduleId)),
+      ]);
     }
 
     return c.json({ ok: true, studentId, completed });
@@ -1755,19 +1800,20 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Modul tidak ditemukan.' }, 404);
     }
 
-    const studentRows = await db
-      .select()
-      .from(students)
-      .where(eq(students.classId, row.cls.id))
-      .orderBy(asc(students.nim));
-
-    const completionRows = await db
-      .select({
-        studentId: taskCompletions.studentId,
-        taskNumber: taskCompletions.taskNumber,
-      })
-      .from(taskCompletions)
-      .where(eq(taskCompletions.moduleId, moduleId));
+    const [studentRows, completionRows] = await db.batch([
+      db
+        .select()
+        .from(students)
+        .where(eq(students.classId, row.cls.id))
+        .orderBy(asc(students.nim)),
+      db
+        .select({
+          studentId: taskCompletions.studentId,
+          taskNumber: taskCompletions.taskNumber,
+        })
+        .from(taskCompletions)
+        .where(eq(taskCompletions.moduleId, moduleId)),
+    ]);
 
     const byStudent = new Map<string, Set<number>>();
     const perTaskCounts = new Array<number>(row.mod.taskCount).fill(0);
@@ -1847,17 +1893,18 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
     const { cls } = access;
 
-    const studentRows = await db
-      .select()
-      .from(students)
-      .where(eq(students.classId, classId))
-      .orderBy(asc(students.nim));
-
-    const modRows = await db
-      .select()
-      .from(modules)
-      .where(eq(modules.classId, classId))
-      .orderBy(asc(modules.orderIndex), asc(modules.createdAt));
+    const [studentRows, modRows] = await db.batch([
+      db
+        .select()
+        .from(students)
+        .where(eq(students.classId, classId))
+        .orderBy(asc(students.nim)),
+      db
+        .select()
+        .from(modules)
+        .where(eq(modules.classId, classId))
+        .orderBy(asc(modules.orderIndex), asc(modules.createdAt)),
+    ]);
 
     const modIds = modRows.map((m) => m.id);
     const completionRows =
@@ -1944,12 +1991,15 @@ export function createApp(options: CreateAppOptions = {}) {
     const access = await getClassWithMembership(db, classId, user.id);
     if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
 
-    const [repRows, [{ count: studentCountRaw }]] = await Promise.all([
+    const [repRows, [{ count: studentCountRaw }]] = await db.batch([
       db
         .select()
         .from(reports)
         .where(eq(reports.classId, classId))
-        .orderBy(asc(reports.orderIndex), asc(reports.createdAt)),
+        .orderBy(
+          desc(sql`coalesce(${reports.updatedAt}, ${reports.createdAt})`),
+          desc(reports.createdAt)
+        ),
       db
         .select({ count: sql<number>`count(*)` })
         .from(students)
@@ -1986,6 +2036,7 @@ export function createApp(options: CreateAppOptions = {}) {
       reportDate: savedDate,
       orderIndex,
       createdAt,
+      updatedAt: createdAt,
     });
 
     return c.json(
@@ -1997,6 +2048,7 @@ export function createApp(options: CreateAppOptions = {}) {
           reportDate: savedDate,
           orderIndex,
           createdAt: createdAt.toISOString(),
+          updatedAt: createdAt.toISOString(),
         },
       },
       201
@@ -2017,10 +2069,11 @@ export function createApp(options: CreateAppOptions = {}) {
     const nextTitle = data.title !== undefined ? data.title : row.rep.title;
     const nextReportDate =
       data.reportDate !== undefined ? data.reportDate : (row.rep.reportDate ?? null);
+    const updatedAt = new Date();
 
     await db
       .update(reports)
-      .set({ title: nextTitle, reportDate: nextReportDate })
+      .set({ title: nextTitle, reportDate: nextReportDate, updatedAt })
       .where(eq(reports.id, reportId));
 
     return c.json({
@@ -2031,6 +2084,7 @@ export function createApp(options: CreateAppOptions = {}) {
         reportDate: nextReportDate,
         orderIndex: row.rep.orderIndex,
         createdAt: row.rep.createdAt.toISOString(),
+        updatedAt: updatedAt.toISOString(),
       },
     });
   });
@@ -2059,21 +2113,29 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
     }
 
-    const [studentRows, subRows, [{ count: memberCountRaw }]] = await Promise.all([
-      db
-        .select()
-        .from(students)
-        .where(eq(students.classId, row.cls.id))
-        .orderBy(asc(students.nim)),
-      db
-        .select({ studentId: reportSubmissions.studentId })
-        .from(reportSubmissions)
-        .where(eq(reportSubmissions.reportId, reportId)),
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(classMembers)
-        .where(eq(classMembers.classId, row.cls.id)),
-    ]);
+    const isInitialOpen = !c.req.header('if-none-match');
+    const selectStudents = db
+      .select()
+      .from(students)
+      .where(eq(students.classId, row.cls.id))
+      .orderBy(asc(students.nim));
+    const selectSubs = db
+      .select({ studentId: reportSubmissions.studentId })
+      .from(reportSubmissions)
+      .where(eq(reportSubmissions.reportId, reportId));
+    const selectMembers = db
+      .select({ count: sql<number>`count(*)` })
+      .from(classMembers)
+      .where(eq(classMembers.classId, row.cls.id));
+
+    const [studentRows, subRows, [{ count: memberCountRaw }]] = isInitialOpen
+      ? await db.batch([
+          selectStudents,
+          selectSubs,
+          selectMembers,
+          db.update(reports).set({ updatedAt: new Date() }).where(eq(reports.id, reportId)),
+        ])
+      : await db.batch([selectStudents, selectSubs, selectMembers]);
 
     const submittedSet = new Set(subRows.map((s) => s.studentId));
     const submittedStudentIds = studentRows
@@ -2139,27 +2201,34 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Praktikan tidak ditemukan di kelas ini.' }, 404);
     }
 
+    const now = new Date();
     if (completed) {
-      await db
-        .insert(reportSubmissions)
-        .values({
-          id: newId(),
-          reportId,
-          studentId,
-          completedAt: new Date(),
-        })
-        .onConflictDoNothing({
-          target: [reportSubmissions.reportId, reportSubmissions.studentId],
-        });
+      await db.batch([
+        db
+          .insert(reportSubmissions)
+          .values({
+            id: newId(),
+            reportId,
+            studentId,
+            completedAt: now,
+          })
+          .onConflictDoNothing({
+            target: [reportSubmissions.reportId, reportSubmissions.studentId],
+          }),
+        db.update(reports).set({ updatedAt: now }).where(eq(reports.id, reportId)),
+      ]);
     } else {
-      await db
-        .delete(reportSubmissions)
-        .where(
-          and(
-            eq(reportSubmissions.reportId, reportId),
-            eq(reportSubmissions.studentId, studentId)
-          )
-        );
+      await db.batch([
+        db
+          .delete(reportSubmissions)
+          .where(
+            and(
+              eq(reportSubmissions.reportId, reportId),
+              eq(reportSubmissions.studentId, studentId)
+            )
+          ),
+        db.update(reports).set({ updatedAt: now }).where(eq(reports.id, reportId)),
+      ]);
     }
 
     return c.json({ ok: true, studentId, completed });
@@ -2175,7 +2244,7 @@ export function createApp(options: CreateAppOptions = {}) {
       return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
     }
 
-    const [studentRows, subRows] = await Promise.all([
+    const [studentRows, subRows] = await db.batch([
       db
         .select()
         .from(students)
@@ -2244,7 +2313,7 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
     const { cls } = access;
 
-    const [studentRows, repRows] = await Promise.all([
+    const [studentRows, repRows] = await db.batch([
       db
         .select()
         .from(students)

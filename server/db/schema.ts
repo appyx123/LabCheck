@@ -82,6 +82,7 @@ export const modules = sqliteTable(
     taskCount: integer('task_count').notNull(), // Bobot tiap tugas = 100 / taskCount (1..30)
     orderIndex: integer('order_index').notNull().default(1),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
   },
   (t) => [index('idx_modules_class_id').on(t.classId)]
 );
@@ -117,6 +118,7 @@ export const reports = sqliteTable(
     reportDate: text('report_date'), // Format YYYY-MM-DD (opsional)
     orderIndex: integer('order_index').notNull().default(1),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
   },
   (t) => [index('idx_reports_class_id').on(t.classId)]
 );

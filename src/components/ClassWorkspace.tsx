@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { api, isAbortError } from '../lib/api';
 import { formatModuleDate, getTodayDateInput } from '../lib/date';
+import { getRecencyTimestamp, getRecentOpenedMap, markRecentOpened } from '../lib/recents';
 import {
   nextSortState,
   sortByStudentField,
@@ -85,6 +86,12 @@ export function ClassWorkspace({
   const [cls, setCls] = useState<ClassItem | null>(null);
   const [modules, setModules] = useState<ModuleItem[]>([]);
   const [reports, setReports] = useState<ReportItem[]>([]);
+  const [recentModOpened, setRecentModOpened] = useState<Record<string, number>>(() =>
+    getRecentOpenedMap('module')
+  );
+  const [recentRepOpened, setRecentRepOpened] = useState<Record<string, number>>(() =>
+    getRecentOpenedMap('report')
+  );
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [recap, setRecap] = useState<ClassRecapData | null>(null);
   const [reportRecap, setReportRecap] = useState<ClassReportRecapData | null>(null);
@@ -184,15 +191,14 @@ export function ClassWorkspace({
     }
   }
 
-  async function loadRecap(signal?: AbortSignal) {
+  async function loadRecap(mode: RecapMode, signal?: AbortSignal) {
     try {
-      const [taskData, repData] = await Promise.all([
-        api.getClassRecap(classId, signal),
-        api.getClassReportRecap(classId, signal),
-      ]);
-      if (!signal?.aborted) {
-        setRecap(taskData);
-        setReportRecap(repData);
+      if (mode === 'tasks') {
+        const taskData = await api.getClassRecap(classId, signal);
+        if (!signal?.aborted) setRecap(taskData);
+      } else {
+        const repData = await api.getClassReportRecap(classId, signal);
+        if (!signal?.aborted) setReportRecap(repData);
       }
     } catch (err) {
       if (isAbortError(err)) return;
@@ -216,9 +222,43 @@ export function ClassWorkspace({
   useEffect(() => {
     if (tab !== 'recap') return;
     const controller = new AbortController();
-    void loadRecap(controller.signal);
+    void loadRecap(recapMode, controller.signal);
     return () => controller.abort();
-  }, [tab, classId]);
+  }, [tab, recapMode, classId]);
+
+  const orderedModules = useMemo(() => {
+    return [...modules].sort(
+      (a, b) =>
+        getRecencyTimestamp(b, recentModOpened) - getRecencyTimestamp(a, recentModOpened)
+    );
+  }, [modules, recentModOpened]);
+
+  const orderedReports = useMemo(() => {
+    return [...reports].sort(
+      (a, b) =>
+        getRecencyTimestamp(b, recentRepOpened) - getRecencyTimestamp(a, recentRepOpened)
+    );
+  }, [reports, recentRepOpened]);
+
+  function openModBoardWithTrack(moduleId: string) {
+    setRecentModOpened(markRecentOpened('module', moduleId));
+    onOpenBoard(moduleId);
+  }
+
+  function openModRecapWithTrack(moduleId: string) {
+    setRecentModOpened(markRecentOpened('module', moduleId));
+    onOpenModuleRecap(moduleId);
+  }
+
+  function openRepBoardWithTrack(reportId: string) {
+    setRecentRepOpened(markRecentOpened('report', reportId));
+    onOpenReportBoard(reportId);
+  }
+
+  function openRepRecapWithTrack(reportId: string) {
+    setRecentRepOpened(markRecentOpened('report', reportId));
+    onOpenReportRecap(reportId);
+  }
 
   const seatNumberById = useMemo(() => {
     const map = new Map<string, number>();
@@ -712,7 +752,7 @@ export function ClassWorkspace({
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {modules.map((m) => {
+                    {orderedModules.map((m) => {
                       const avg = m.averageScore ?? 0;
                       const doneAll = m.completedAllCount ?? 0;
                       const totalStu = m.studentCount ?? students.length;
@@ -724,7 +764,7 @@ export function ClassWorkspace({
                           <div className="p-5 pr-14 flex-1">
                             <button
                               type="button"
-                              onClick={() => onOpenBoard(m.id)}
+                              onClick={() => openModBoardWithTrack(m.id)}
                               className="text-left block w-full focus:outline-none"
                             >
                               <div className="flex flex-wrap items-center gap-1.5 mb-2">
@@ -807,7 +847,7 @@ export function ClassWorkspace({
                           <div className="grid grid-cols-2 border-t border-slate-100 divide-x divide-slate-100 text-xs font-semibold">
                             <button
                               type="button"
-                              onClick={() => onOpenBoard(m.id)}
+                              onClick={() => openModBoardWithTrack(m.id)}
                               className="min-h-[46px] text-indigo-700 hover:bg-indigo-50/50 rounded-bl-2xl inline-flex items-center justify-center gap-1.5 transition"
                             >
                               <CheckSquare className="w-3.5 h-3.5" />
@@ -815,7 +855,7 @@ export function ClassWorkspace({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onOpenModuleRecap(m.id)}
+                              onClick={() => openModRecapWithTrack(m.id)}
                               className="min-h-[46px] text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-br-2xl inline-flex items-center justify-center gap-1.5 transition"
                             >
                               <BarChart3 className="w-3.5 h-3.5" />
@@ -892,7 +932,7 @@ export function ClassWorkspace({
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {reports.map((r) => {
+                    {orderedReports.map((r) => {
                       const pct = r.percentage ?? 0;
                       const submitted = r.submittedCount ?? 0;
                       const totalStu = r.studentCount ?? students.length;
@@ -904,7 +944,7 @@ export function ClassWorkspace({
                           <div className="p-5 pr-14 flex-1">
                             <button
                               type="button"
-                              onClick={() => onOpenReportBoard(r.id)}
+                              onClick={() => openRepBoardWithTrack(r.id)}
                               className="text-left block w-full focus:outline-none"
                             >
                               <div className="flex flex-wrap items-center gap-1.5 mb-2">
@@ -986,7 +1026,7 @@ export function ClassWorkspace({
                           <div className="grid grid-cols-2 border-t border-slate-100 divide-x divide-slate-100 text-xs font-semibold">
                             <button
                               type="button"
-                              onClick={() => onOpenReportBoard(r.id)}
+                              onClick={() => openRepBoardWithTrack(r.id)}
                               className="min-h-[46px] text-indigo-700 hover:bg-indigo-50/50 rounded-bl-2xl inline-flex items-center justify-center gap-1.5 transition"
                             >
                               <FileCheck2 className="w-3.5 h-3.5" />
@@ -994,7 +1034,7 @@ export function ClassWorkspace({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onOpenReportRecap(r.id)}
+                              onClick={() => openRepRecapWithTrack(r.id)}
                               className="min-h-[46px] text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-br-2xl inline-flex items-center justify-center gap-1.5 transition"
                             >
                               <BarChart3 className="w-3.5 h-3.5" />

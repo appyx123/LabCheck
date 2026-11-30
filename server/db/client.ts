@@ -60,7 +60,8 @@ const SCHEMA_STATEMENTS = [
     module_date TEXT,
     task_count INTEGER NOT NULL,
     order_index INTEGER NOT NULL DEFAULT 1,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_modules_class_id ON modules (class_id)`,
   `CREATE TABLE IF NOT EXISTS task_completions (
@@ -78,7 +79,8 @@ const SCHEMA_STATEMENTS = [
     title TEXT NOT NULL,
     report_date TEXT,
     order_index INTEGER NOT NULL DEFAULT 1,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER
   )`,
   `CREATE INDEX IF NOT EXISTS idx_reports_class_id ON reports (class_id)`,
   `CREATE TABLE IF NOT EXISTS report_submissions (
@@ -96,6 +98,8 @@ export interface EnsureSchemaReport {
   addedSyncCode: boolean;
   backfilledSyncCodes: number;
   backfilledMembers: number;
+  backfilledModuleUpdatedAt: number;
+  backfilledReportUpdatedAt: number;
 }
 
 export async function ensureSchema(client: Client): Promise<EnsureSchemaReport> {
@@ -109,6 +113,16 @@ export async function ensureSchema(client: Client): Promise<EnsureSchemaReport> 
   if (!hasModuleDate) {
     await client.execute(`ALTER TABLE modules ADD COLUMN module_date TEXT`);
     addedModuleDate = true;
+  }
+  const hasModuleUpdatedAt = modCols.rows.some((r) => String(r.name ?? r[1]) === 'updated_at');
+  if (!hasModuleUpdatedAt) {
+    await client.execute(`ALTER TABLE modules ADD COLUMN updated_at INTEGER`);
+  }
+
+  const repCols = await client.execute(`PRAGMA table_info(reports)`);
+  const hasReportUpdatedAt = repCols.rows.some((r) => String(r.name ?? r[1]) === 'updated_at');
+  if (!hasReportUpdatedAt) {
+    await client.execute(`ALTER TABLE reports ADD COLUMN updated_at INTEGER`);
   }
 
   let addedSyncCode = false;
@@ -181,10 +195,30 @@ export async function ensureSchema(client: Client): Promise<EnsureSchemaReport> 
     backfilledMembers += 1;
   }
 
+  // Backfill updated_at for existing modules & reports from latest activity or created_at
+  const modBackfillRes = await client.execute(
+    `UPDATE modules
+     SET updated_at = COALESCE(
+       (SELECT MAX(completed_at) FROM task_completions WHERE task_completions.module_id = modules.id),
+       created_at
+     )
+     WHERE updated_at IS NULL`
+  );
+  const repBackfillRes = await client.execute(
+    `UPDATE reports
+     SET updated_at = COALESCE(
+       (SELECT MAX(completed_at) FROM report_submissions WHERE report_submissions.report_id = reports.id),
+       created_at
+     )
+     WHERE updated_at IS NULL`
+  );
+
   return {
     addedModuleDate,
     addedSyncCode,
     backfilledSyncCodes,
     backfilledMembers,
+    backfilledModuleUpdatedAt: modBackfillRes.rowsAffected ?? 0,
+    backfilledReportUpdatedAt: repBackfillRes.rowsAffected ?? 0,
   };
 }

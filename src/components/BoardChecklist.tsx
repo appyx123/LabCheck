@@ -384,7 +384,7 @@ export function BoardChecklist({
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      if (activeOpsRef.current === 0) {
+      if (activeOpsRef.current === 0 && queuesRef.current.size === 0) {
         void loadBoard({ silent: true });
       }
     };
@@ -404,9 +404,10 @@ export function BoardChecklist({
     let timerId: number | null = null;
     let controller: AbortController | null = null;
     let unchangedStreak = 0;
+    let lastFocusPollAt = 0;
 
     async function pollOnce() {
-      if (!active || activeOpsRef.current > 0) return;
+      if (!active || activeOpsRef.current > 0 || queuesRef.current.size > 0) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
@@ -419,7 +420,12 @@ export function BoardChecklist({
           etag: etagRef.current,
           signal: controller.signal,
         });
-        if (!active || activeOpsRef.current > 0 || mutationEpochRef.current !== epochBefore) {
+        if (
+          !active ||
+          activeOpsRef.current > 0 ||
+          queuesRef.current.size > 0 ||
+          mutationEpochRef.current !== epochBefore
+        ) {
           return;
         }
         if (res.notModified) {
@@ -447,21 +453,28 @@ export function BoardChecklist({
       scheduleNext();
     }
 
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        unchangedStreak = 0;
-        void pollOnce();
-      }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const minGap = memberCount > 1 ? 3_000 : 5_000;
+      if (now - lastFocusPollAt < minGap) return;
+      lastFocusPollAt = now;
+      unchangedStreak = 0;
+      void pollOnce();
     };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const onFocus = () => {
+      if (memberCount <= 1) return;
+      onVisible();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       active = false;
       if (timerId !== null) window.clearTimeout(timerId);
       controller?.abort();
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [moduleId, memberCount, applyBoardData]);
 
@@ -554,7 +567,9 @@ export function BoardChecklist({
                 completed: op.completed,
               });
             }
-            etagRef.current = null; // local write invalidated cached ETag
+            if (moduleIdRef.current === targetModuleId) {
+              etagRef.current = null; // local write invalidated cached ETag
+            }
           } catch (err) {
             // Stop stale queued ops for this student and re-sync true server state
             queue.ops.length = 0;

@@ -271,7 +271,7 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      if (activeOpsRef.current === 0) {
+      if (activeOpsRef.current === 0 && queuesRef.current.size === 0) {
         void loadBoard({ silent: true });
       }
     };
@@ -290,9 +290,10 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
     let timerId: number | null = null;
     let controller: AbortController | null = null;
     let unchangedStreak = 0;
+    let lastFocusPollAt = 0;
 
     async function pollOnce() {
-      if (!active || activeOpsRef.current > 0) return;
+      if (!active || activeOpsRef.current > 0 || queuesRef.current.size > 0) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
@@ -305,7 +306,12 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
           etag: etagRef.current,
           signal: controller.signal,
         });
-        if (!active || activeOpsRef.current > 0 || mutationEpochRef.current !== epochBefore) {
+        if (
+          !active ||
+          activeOpsRef.current > 0 ||
+          queuesRef.current.size > 0 ||
+          mutationEpochRef.current !== epochBefore
+        ) {
           return;
         }
         if (res.notModified) {
@@ -332,21 +338,28 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
       scheduleNext();
     }
 
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        unchangedStreak = 0;
-        void pollOnce();
-      }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      const minGap = memberCount > 1 ? 3_000 : 5_000;
+      if (now - lastFocusPollAt < minGap) return;
+      lastFocusPollAt = now;
+      unchangedStreak = 0;
+      void pollOnce();
     };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const onFocus = () => {
+      if (memberCount <= 1) return;
+      onVisible();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       active = false;
       if (timerId !== null) window.clearTimeout(timerId);
       controller?.abort();
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [reportId, memberCount, applyBoardData]);
 
@@ -415,43 +428,44 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
   }, []);
 
   const drainStudentQueue = useCallback(
-    async (studentId: string) => {
+    async (studentId: string, targetReportId: string) => {
       const queue = queuesRef.current.get(studentId);
       if (!queue || queue.running) return;
       queue.running = true;
 
-      while (queue.pendingTarget !== null) {
-        const target = queue.pendingTarget;
-        queue.pendingTarget = null;
-        activeOpsRef.current += 1;
-        updatePendingBadge();
-
-        try {
-          await api.toggleReport(reportIdRef.current, { studentId, completed: target });
-          etagRef.current = null;
-        } catch (err) {
-          if (mountedRef.current) {
-            setSyncError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan.');
-            if (queue.pendingTarget === null) {
-              setSubmittedIds((prev) => {
-                const next = new Set(prev);
-                if (target) next.delete(studentId);
-                else next.add(studentId);
-                submittedRef.current = next;
-                return next;
-              });
-            }
-          }
-        } finally {
-          activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
+      try {
+        while (queue.pendingTarget !== null) {
+          const target = queue.pendingTarget;
+          queue.pendingTarget = null;
+          activeOpsRef.current += 1;
           updatePendingBadge();
-        }
-      }
 
-      queue.running = false;
-      queuesRef.current.delete(studentId);
+          try {
+            await api.toggleReport(targetReportId, { studentId, completed: target });
+            if (reportIdRef.current === targetReportId) {
+              etagRef.current = null;
+            }
+          } catch (err) {
+            queue.pendingTarget = null;
+            if (mountedRef.current && reportIdRef.current === targetReportId) {
+              setSyncError(err instanceof Error ? err.message : 'Gagal menyimpan perubahan.');
+              etagRef.current = null;
+              void loadBoard({ silent: true });
+            }
+          } finally {
+            activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
+            updatePendingBadge();
+          }
+        }
+      } finally {
+        queue.running = false;
+        if (queue.pendingTarget === null) {
+          queuesRef.current.delete(studentId);
+        }
+        updatePendingBadge();
+      }
     },
-    [updatePendingBadge]
+    [loadBoard, updatePendingBadge]
   );
 
   const handleToggle = useCallback(
@@ -476,7 +490,7 @@ export function ReportBoard({ reportId, onBackToClass, onOpenRecap }: ReportBoar
       }
       queue.pendingTarget = nextCompleted;
       updatePendingBadge();
-      void drainStudentQueue(studentId);
+      void drainStudentQueue(studentId, reportIdRef.current);
     },
     [drainStudentQueue, updatePendingBadge]
   );
