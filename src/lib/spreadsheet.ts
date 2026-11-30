@@ -1,4 +1,9 @@
-import type { ClassRecapData, ModuleRecapData } from '../types';
+import type {
+  ClassRecapData,
+  ClassReportRecapData,
+  ModuleRecapData,
+  ReportRecapData,
+} from '../types';
 
 export interface ParsedStudentRow {
   nim: string;
@@ -209,5 +214,72 @@ export async function exportClassRecap(data: ClassRecapData, format: 'xlsx' | 'c
   ]);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Rekap Kelas');
+  XLSX.writeFile(wb, `${baseName}.xlsx`);
+}
+
+export async function exportReportRecap(data: ReportRecapData, format: 'xlsx' | 'csv') {
+  const headers = ['No', 'NIM', 'Nama', 'Status Laporan', 'Nilai'];
+  const rows = data.students.map((st, idx) => [
+    idx + 1,
+    st.nim,
+    st.name,
+    st.submitted ? 'Sudah' : 'Belum',
+    st.score,
+  ]);
+
+  const baseName = `rekap-laporan-${safeFilename(data.class.title)}-${safeFilename(data.report.title)}`;
+
+  if (format === 'csv') {
+    downloadCsvString(toSemicolonCsv(headers, rows), `${baseName}.csv`);
+    return;
+  }
+
+  const XLSX = await import('xlsx');
+  const dateInfo = data.report.reportDate ? ` | Tanggal: ${data.report.reportDate}` : '';
+  const ws = XLSX.utils.aoa_to_sheet([
+    [`Rekap Laporan Praktikum: ${data.report.title}${dateInfo}`],
+    [`Kelas: ${data.class.title} | Asisten: ${data.assistantName}`],
+    [
+      `Terkumpul: ${data.summary.submittedCount}/${data.summary.totalStudents} (${data.summary.percentage}%)`,
+    ],
+    [],
+    headers,
+    ...rows,
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Rekap Laporan');
+  XLSX.writeFile(wb, `${baseName}.xlsx`);
+}
+
+export async function exportClassReportRecap(data: ClassReportRecapData, format: 'xlsx' | 'csv') {
+  const repHeaders = data.reports.map((r) => r.title);
+  const headers = ['No', 'NIM', 'Nama', ...repHeaders, 'Terkumpul', 'Nilai Akhir'];
+
+  const rows = data.students.map((st, idx) => [
+    idx + 1,
+    st.nim,
+    st.name,
+    ...data.reports.map((r) => (st.submittedByReport[r.id] ? '✓' : '-')),
+    `${st.submittedCount}/${data.summary.totalReports}`,
+    st.finalScore,
+  ]);
+
+  const baseName = `rekap-laporan-kelas-${safeFilename(data.class.title)}`;
+
+  if (format === 'csv') {
+    downloadCsvString(toSemicolonCsv(headers, rows), `${baseName}.csv`);
+    return;
+  }
+
+  const XLSX = await import('xlsx');
+  const ws = XLSX.utils.aoa_to_sheet([
+    [`Rekap Laporan Praktikum Kelas: ${data.class.title}`],
+    [`Asisten: ${data.assistantName} | Rata-rata Kelas: ${data.summary.classAverage}`],
+    [],
+    headers,
+    ...rows,
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Rekap Laporan Kelas');
   XLSX.writeFile(wb, `${baseName}.xlsx`);
 }

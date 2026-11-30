@@ -10,6 +10,8 @@ import {
   students,
   modules,
   taskCompletions,
+  reports,
+  reportSubmissions,
 } from './db/schema';
 import type { AppDb } from './db/client';
 import { createWebDb } from './db/web';
@@ -140,6 +142,21 @@ const toggleSchema = z.object({
 });
 
 const completeAllSchema = z.object({
+  studentId: z.string().min(1),
+  completed: z.boolean(),
+});
+
+const reportCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Judul laporan wajib diisi').max(150),
+  reportDate: moduleDateSchema,
+});
+
+const reportUpdateSchema = z.object({
+  title: z.string().trim().min(1, 'Judul laporan tidak boleh kosong').max(150).optional(),
+  reportDate: moduleDateSchema,
+});
+
+const reportToggleSchema = z.object({
   studentId: z.string().min(1),
   completed: z.boolean(),
 });
@@ -275,6 +292,83 @@ async function getModuleStudentAccess(
     .where(eq(modules.id, moduleId))
     .limit(1);
   return row ?? null;
+}
+
+async function getReportWithMembership(db: AppDb, reportId: string, userId: string) {
+  const [row] = await db
+    .select({ rep: reports, cls: classes, role: classMembers.role })
+    .from(reports)
+    .innerJoin(classes, eq(reports.classId, classes.id))
+    .innerJoin(
+      classMembers,
+      and(eq(classMembers.classId, classes.id), eq(classMembers.userId, userId))
+    )
+    .where(eq(reports.id, reportId))
+    .limit(1);
+  return row ?? null;
+}
+
+async function getReportStudentAccess(
+  db: AppDb,
+  reportId: string,
+  studentId: string,
+  userId: string
+) {
+  const [row] = await db
+    .select({
+      rep: reports,
+      matchedStudentId: students.id,
+    })
+    .from(reports)
+    .innerJoin(
+      classMembers,
+      and(eq(classMembers.classId, reports.classId), eq(classMembers.userId, userId))
+    )
+    .leftJoin(
+      students,
+      and(eq(students.id, studentId), eq(students.classId, reports.classId))
+    )
+    .where(eq(reports.id, reportId))
+    .limit(1);
+  return row ?? null;
+}
+
+async function buildReportsWithStats(
+  db: AppDb,
+  repRows: Array<typeof reports.$inferSelect>,
+  studentCount: number
+) {
+  const repIds = repRows.map((r) => r.id);
+  const subCounts =
+    repIds.length > 0
+      ? await db
+          .select({
+            reportId: reportSubmissions.reportId,
+            cnt: sql<number>`count(*)`,
+          })
+          .from(reportSubmissions)
+          .where(inArray(reportSubmissions.reportId, repIds))
+          .groupBy(reportSubmissions.reportId)
+      : [];
+
+  const subMap = new Map(subCounts.map((r) => [r.reportId, Number(r.cnt)]));
+
+  return repRows.map((r) => {
+    const submittedCount = subMap.get(r.id) ?? 0;
+    const percentage =
+      studentCount > 0 ? roundScore((Math.min(submittedCount, studentCount) * 100) / studentCount) : 0;
+    return {
+      id: r.id,
+      classId: r.classId,
+      title: r.title,
+      reportDate: r.reportDate ?? null,
+      orderIndex: r.orderIndex,
+      createdAt: r.createdAt.toISOString(),
+      studentCount,
+      submittedCount,
+      percentage,
+    };
+  });
 }
 
 async function buildModulesWithStats(
@@ -542,6 +636,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.use('/api/classes', requireAuth);
   app.use('/api/students/*', requireAuth);
   app.use('/api/modules/*', requireAuth);
+  app.use('/api/reports/*', requireAuth);
   app.use('/api/iclabs/*', requireAuth);
 
   // ==================== CLASSES ====================
@@ -755,24 +850,33 @@ export function createApp(options: CreateAppOptions = {}) {
     if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
     const { cls, role } = access;
 
-    const [[{ count: studentCount }], [{ count: memberCount }], modRows] = await Promise.all([
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(students)
-        .where(eq(students.classId, classId)),
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(classMembers)
-        .where(eq(classMembers.classId, classId)),
-      db
-        .select()
-        .from(modules)
-        .where(eq(modules.classId, classId))
-        .orderBy(asc(modules.orderIndex), asc(modules.createdAt)),
-    ]);
+    const [[{ count: studentCount }], [{ count: memberCount }], modRows, repRows] =
+      await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(students)
+          .where(eq(students.classId, classId)),
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(classMembers)
+          .where(eq(classMembers.classId, classId)),
+        db
+          .select()
+          .from(modules)
+          .where(eq(modules.classId, classId))
+          .orderBy(asc(modules.orderIndex), asc(modules.createdAt)),
+        db
+          .select()
+          .from(reports)
+          .where(eq(reports.classId, classId))
+          .orderBy(asc(reports.orderIndex), asc(reports.createdAt)),
+      ]);
 
     const studentCountNum = Number(studentCount);
-    const modulesWithStats = await buildModulesWithStats(db, modRows, studentCountNum);
+    const [modulesWithStats, reportsWithStats] = await Promise.all([
+      buildModulesWithStats(db, modRows, studentCountNum),
+      buildReportsWithStats(db, repRows, studentCountNum),
+    ]);
 
     return c.json({
       class: {
@@ -790,8 +894,10 @@ export function createApp(options: CreateAppOptions = {}) {
         createdAt: cls.createdAt.toISOString(),
         studentCount: studentCountNum,
         moduleCount: modRows.length,
+        reportCount: repRows.length,
       },
       modules: modulesWithStats,
+      reports: reportsWithStats,
     });
   });
 
@@ -1823,6 +1929,392 @@ export function createApp(options: CreateAppOptions = {}) {
       summary: {
         totalStudents: studentRows.length,
         totalModules: modRows.length,
+        classAverage,
+      },
+      students: studentRecap,
+    });
+  });
+
+  // ==================== REPORTS (LAPORAN PRAKTIKUM) ====================
+  app.get('/api/classes/:id/reports', async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const classId = c.req.param('id');
+
+    const access = await getClassWithMembership(db, classId, user.id);
+    if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
+
+    const [repRows, [{ count: studentCountRaw }]] = await Promise.all([
+      db
+        .select()
+        .from(reports)
+        .where(eq(reports.classId, classId))
+        .orderBy(asc(reports.orderIndex), asc(reports.createdAt)),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(students)
+        .where(eq(students.classId, classId)),
+    ]);
+
+    const reportsWithStats = await buildReportsWithStats(db, repRows, Number(studentCountRaw));
+    return c.json({ reports: reportsWithStats });
+  });
+
+  app.post('/api/classes/:id/reports', zValidator('json', reportCreateSchema), async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const classId = c.req.param('id');
+    const { title, reportDate } = c.req.valid('json');
+
+    const access = await getClassWithMembership(db, classId, user.id);
+    if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
+
+    const [{ maxOrder }] = await db
+      .select({ maxOrder: sql<number>`coalesce(max(${reports.orderIndex}), 0)` })
+      .from(reports)
+      .where(eq(reports.classId, classId));
+
+    const id = newId();
+    const orderIndex = Number(maxOrder) + 1;
+    const createdAt = new Date();
+    const savedDate = reportDate ?? null;
+
+    await db.insert(reports).values({
+      id,
+      classId,
+      title,
+      reportDate: savedDate,
+      orderIndex,
+      createdAt,
+    });
+
+    return c.json(
+      {
+        report: {
+          id,
+          classId,
+          title,
+          reportDate: savedDate,
+          orderIndex,
+          createdAt: createdAt.toISOString(),
+        },
+      },
+      201
+    );
+  });
+
+  app.patch('/api/reports/:id', zValidator('json', reportUpdateSchema), async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const reportId = c.req.param('id');
+    const data = c.req.valid('json');
+
+    const row = await getReportWithMembership(db, reportId, user.id);
+    if (!row) {
+      return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
+    }
+
+    const nextTitle = data.title !== undefined ? data.title : row.rep.title;
+    const nextReportDate =
+      data.reportDate !== undefined ? data.reportDate : (row.rep.reportDate ?? null);
+
+    await db
+      .update(reports)
+      .set({ title: nextTitle, reportDate: nextReportDate })
+      .where(eq(reports.id, reportId));
+
+    return c.json({
+      report: {
+        id: row.rep.id,
+        classId: row.rep.classId,
+        title: nextTitle,
+        reportDate: nextReportDate,
+        orderIndex: row.rep.orderIndex,
+        createdAt: row.rep.createdAt.toISOString(),
+      },
+    });
+  });
+
+  app.delete('/api/reports/:id', async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const reportId = c.req.param('id');
+
+    const row = await getReportWithMembership(db, reportId, user.id);
+    if (!row) {
+      return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
+    }
+
+    await db.delete(reports).where(eq(reports.id, reportId));
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/reports/:id/board', async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const reportId = c.req.param('id');
+
+    const row = await getReportWithMembership(db, reportId, user.id);
+    if (!row) {
+      return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
+    }
+
+    const [studentRows, subRows, [{ count: memberCountRaw }]] = await Promise.all([
+      db
+        .select()
+        .from(students)
+        .where(eq(students.classId, row.cls.id))
+        .orderBy(asc(students.nim)),
+      db
+        .select({ studentId: reportSubmissions.studentId })
+        .from(reportSubmissions)
+        .where(eq(reportSubmissions.reportId, reportId)),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(classMembers)
+        .where(eq(classMembers.classId, row.cls.id)),
+    ]);
+
+    const submittedSet = new Set(subRows.map((s) => s.studentId));
+    const submittedStudentIds = studentRows
+      .filter((st) => submittedSet.has(st.id))
+      .map((st) => st.id);
+
+    const memberCount = Number(memberCountRaw ?? 1);
+    const fingerprint = [
+      row.cls.title,
+      row.cls.syncCode || '',
+      String(memberCount),
+      row.rep.title,
+      row.rep.reportDate || '',
+      studentRows
+        .map((s) => `${s.id}:${s.nim}:${s.name}:${s.status}:${submittedSet.has(s.id) ? '1' : '0'}`)
+        .join('|'),
+    ].join('#');
+    const etag = hashTag(fingerprint);
+
+    c.header('ETag', etag);
+    c.header('Cache-Control', 'private, no-cache');
+    if (c.req.header('if-none-match') === etag) {
+      return c.body(null, 304);
+    }
+
+    return c.json({
+      class: {
+        id: row.cls.id,
+        title: row.cls.title,
+        source: row.cls.source,
+        syncCode: row.cls.syncCode || '',
+        memberCount,
+      },
+      report: {
+        id: row.rep.id,
+        classId: row.rep.classId,
+        title: row.rep.title,
+        reportDate: row.rep.reportDate ?? null,
+        orderIndex: row.rep.orderIndex,
+      },
+      students: studentRows.map((s) => ({
+        id: s.id,
+        nim: s.nim,
+        name: s.name,
+        status: s.status,
+      })),
+      submittedStudentIds,
+    });
+  });
+
+  app.post('/api/reports/:id/toggle', zValidator('json', reportToggleSchema), async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const reportId = c.req.param('id');
+    const { studentId, completed } = c.req.valid('json');
+
+    const row = await getReportStudentAccess(db, reportId, studentId, user.id);
+    if (!row) {
+      return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
+    }
+
+    if (!row.matchedStudentId) {
+      return c.json({ error: 'Praktikan tidak ditemukan di kelas ini.' }, 404);
+    }
+
+    if (completed) {
+      await db
+        .insert(reportSubmissions)
+        .values({
+          id: newId(),
+          reportId,
+          studentId,
+          completedAt: new Date(),
+        })
+        .onConflictDoNothing({
+          target: [reportSubmissions.reportId, reportSubmissions.studentId],
+        });
+    } else {
+      await db
+        .delete(reportSubmissions)
+        .where(
+          and(
+            eq(reportSubmissions.reportId, reportId),
+            eq(reportSubmissions.studentId, studentId)
+          )
+        );
+    }
+
+    return c.json({ ok: true, studentId, completed });
+  });
+
+  app.get('/api/reports/:id/recap', async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const reportId = c.req.param('id');
+
+    const row = await getReportWithMembership(db, reportId, user.id);
+    if (!row) {
+      return c.json({ error: 'Laporan praktikum tidak ditemukan.' }, 404);
+    }
+
+    const [studentRows, subRows] = await Promise.all([
+      db
+        .select()
+        .from(students)
+        .where(eq(students.classId, row.cls.id))
+        .orderBy(asc(students.nim)),
+      db
+        .select({
+          studentId: reportSubmissions.studentId,
+          completedAt: reportSubmissions.completedAt,
+        })
+        .from(reportSubmissions)
+        .where(eq(reportSubmissions.reportId, reportId)),
+    ]);
+
+    const subByStudent = new Map(subRows.map((s) => [s.studentId, s.completedAt]));
+
+    const studentRecap = studentRows.map((st) => {
+      const completedAt = subByStudent.get(st.id) ?? null;
+      const submitted = completedAt !== null;
+      return {
+        studentId: st.id,
+        nim: st.nim,
+        name: st.name,
+        status: st.status,
+        submitted,
+        score: submitted ? 100 : 0,
+        completedAt: completedAt ? completedAt.toISOString() : null,
+      };
+    });
+
+    const totalStudents = studentRows.length;
+    const submittedCount = studentRecap.filter((s) => s.submitted).length;
+    const percentage =
+      totalStudents > 0 ? roundScore((submittedCount * 100) / totalStudents) : 0;
+
+    return c.json({
+      assistantName: user.name,
+      generatedAt: new Date().toISOString(),
+      class: {
+        id: row.cls.id,
+        title: row.cls.title,
+        courseCode: row.cls.courseCode,
+        groupName: row.cls.groupName,
+      },
+      report: {
+        id: row.rep.id,
+        title: row.rep.title,
+        reportDate: row.rep.reportDate ?? null,
+      },
+      summary: {
+        totalStudents,
+        submittedCount,
+        pendingCount: Math.max(0, totalStudents - submittedCount),
+        percentage,
+      },
+      students: studentRecap,
+    });
+  });
+
+  app.get('/api/classes/:id/reports-recap', async (c) => {
+    const db = c.get('db');
+    const user = c.get('user');
+    const classId = c.req.param('id');
+
+    const access = await getClassWithMembership(db, classId, user.id);
+    if (!access) return c.json({ error: 'Kelas tidak ditemukan.' }, 404);
+    const { cls } = access;
+
+    const [studentRows, repRows] = await Promise.all([
+      db
+        .select()
+        .from(students)
+        .where(eq(students.classId, classId))
+        .orderBy(asc(students.nim)),
+      db
+        .select()
+        .from(reports)
+        .where(eq(reports.classId, classId))
+        .orderBy(asc(reports.orderIndex), asc(reports.createdAt)),
+    ]);
+
+    const repIds = repRows.map((r) => r.id);
+    const subRows =
+      repIds.length > 0
+        ? await db
+            .select({
+              reportId: reportSubmissions.reportId,
+              studentId: reportSubmissions.studentId,
+            })
+            .from(reportSubmissions)
+            .where(inArray(reportSubmissions.reportId, repIds))
+        : [];
+
+    const submittedSet = new Set(subRows.map((s) => `${s.studentId}:${s.reportId}`));
+
+    const studentRecap = studentRows.map((st) => {
+      const submittedByReport: Record<string, boolean> = {};
+      let submittedCount = 0;
+
+      for (const r of repRows) {
+        const done = submittedSet.has(`${st.id}:${r.id}`);
+        submittedByReport[r.id] = done;
+        if (done) submittedCount += 1;
+      }
+
+      const finalScore = calcModuleScore(submittedCount, repRows.length);
+
+      return {
+        studentId: st.id,
+        nim: st.nim,
+        name: st.name,
+        status: st.status,
+        submittedByReport,
+        submittedCount,
+        finalScore,
+      };
+    });
+
+    const classAverage = calcAverage(studentRecap.map((s) => s.finalScore));
+
+    return c.json({
+      assistantName: user.name,
+      generatedAt: new Date().toISOString(),
+      class: {
+        id: cls.id,
+        title: cls.title,
+        description: cls.description,
+        source: cls.source,
+        courseCode: cls.courseCode,
+        groupName: cls.groupName,
+      },
+      reports: repRows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        reportDate: r.reportDate ?? null,
+      })),
+      summary: {
+        totalStudents: studentRows.length,
+        totalReports: repRows.length,
         classAverage,
       },
       students: studentRecap,

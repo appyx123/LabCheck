@@ -2,11 +2,15 @@ import type {
   BoardData,
   ClassItem,
   ClassRecapData,
+  ClassReportRecapData,
   IclabsPreviewClass,
   IclabsSyncResponse,
   JoinClassResponse,
   ModuleItem,
   ModuleRecapData,
+  ReportBoardData,
+  ReportItem,
+  ReportRecapData,
   StudentItem,
   User,
 } from '../types';
@@ -128,6 +132,10 @@ export type BoardFetchResult =
   | { notModified: true; etag: string }
   | { notModified: false; data: BoardData; etag: string | null };
 
+export type ReportBoardFetchResult =
+  | { notModified: true; etag: string }
+  | { notModified: false; data: ReportBoardData; etag: string | null };
+
 export const api = {
   // Auth
   me: (signal?: AbortSignal) => apiFetch<{ user: User }>('/api/auth/me', { signal }),
@@ -141,7 +149,10 @@ export const api = {
   getClasses: (signal?: AbortSignal) =>
     apiFetch<{ classes: ClassItem[] }>('/api/classes', { signal }),
   getClass: (id: string, signal?: AbortSignal) =>
-    apiFetch<{ class: ClassItem; modules: ModuleItem[] }>(`/api/classes/${id}`, { signal }),
+    apiFetch<{ class: ClassItem; modules: ModuleItem[]; reports: ReportItem[] }>(
+      `/api/classes/${id}`,
+      { signal }
+    ),
   createClass: (body: { title: string; description?: string }) =>
     apiFetch<{ class: ClassItem }>('/api/classes', { method: 'POST', body: JSON.stringify(body) }),
   joinClass: (code: string) =>
@@ -284,4 +295,64 @@ export const api = {
     apiFetch<ModuleRecapData>(`/api/modules/${moduleId}/recap`, { signal }),
   getClassRecap: (classId: string, signal?: AbortSignal) =>
     apiFetch<ClassRecapData>(`/api/classes/${classId}/recap`, { signal }),
+
+  // Reports (Laporan Praktikum)
+  getReports: (classId: string, signal?: AbortSignal) =>
+    apiFetch<{ reports: ReportItem[] }>(`/api/classes/${classId}/reports`, { signal }),
+  createReport: (classId: string, body: { title: string; reportDate?: string | null }) =>
+    apiFetch<{ report: ReportItem }>(`/api/classes/${classId}/reports`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateReport: (id: string, body: { title?: string; reportDate?: string | null }) =>
+    apiFetch<{ report: ReportItem }>(`/api/reports/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteReport: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/reports/${id}`, { method: 'DELETE' }),
+  getReportBoard: async (
+    reportId: string,
+    opts?: { etag?: string | null; signal?: AbortSignal }
+  ): Promise<ReportBoardFetchResult> => {
+    const headers: Record<string, string> = {};
+    if (opts?.etag) headers['If-None-Match'] = opts.etag;
+
+    const res = await fetchWithTimeout(`/api/reports/${reportId}/board`, {
+      headers,
+      signal: opts?.signal,
+    });
+    const etag = res.headers.get('etag');
+
+    if (res.status === 304) {
+      return { notModified: true, etag: etag || opts?.etag || '' };
+    }
+
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {
+      if (!res.ok) throw new ApiError(`Kesalahan server (HTTP ${res.status})`, res.status);
+    }
+
+    if (!res.ok) {
+      const errMsg =
+        (typeof json?.error === 'string' && json.error) ||
+        (typeof json?.message === 'string' && json.message) ||
+        `Permintaan gagal (HTTP ${res.status})`;
+      throw new ApiError(errMsg, res.status);
+    }
+
+    return { notModified: false, data: json as unknown as ReportBoardData, etag };
+  },
+  toggleReport: (reportId: string, body: { studentId: string; completed: boolean }) =>
+    apiFetchWithRetry<{ ok: boolean }>(`/api/reports/${reportId}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getReportRecap: (reportId: string, signal?: AbortSignal) =>
+    apiFetch<ReportRecapData>(`/api/reports/${reportId}/recap`, { signal }),
+  getClassReportRecap: (classId: string, signal?: AbortSignal) =>
+    apiFetch<ClassReportRecapData>(`/api/classes/${classId}/reports-recap`, { signal }),
 };

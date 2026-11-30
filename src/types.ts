@@ -19,6 +19,7 @@ export interface ClassItem {
   createdAt: string;
   studentCount: number;
   moduleCount: number;
+  reportCount?: number;
 }
 
 export interface JoinClassResponse {
@@ -137,6 +138,100 @@ export interface ClassRecapData {
     name: string;
     status: string;
     scoresByModule: Record<string, number>;
+    finalScore: number;
+  }>;
+}
+
+export interface ReportItem {
+  id: string;
+  classId: string;
+  title: string;
+  reportDate?: string | null;
+  orderIndex: number;
+  createdAt?: string;
+  studentCount?: number;
+  submittedCount?: number;
+  percentage?: number;
+}
+
+export interface ReportBoardData {
+  class: {
+    id: string;
+    title: string;
+    source: string;
+    syncCode?: string;
+    memberCount?: number;
+  };
+  report: {
+    id: string;
+    classId: string;
+    title: string;
+    reportDate?: string | null;
+    orderIndex: number;
+  };
+  students: StudentItem[];
+  submittedStudentIds: string[];
+}
+
+export interface ReportRecapData {
+  assistantName: string;
+  generatedAt: string;
+  class: {
+    id: string;
+    title: string;
+    courseCode: string | null;
+    groupName: string | null;
+  };
+  report: {
+    id: string;
+    title: string;
+    reportDate?: string | null;
+  };
+  summary: {
+    totalStudents: number;
+    submittedCount: number;
+    pendingCount: number;
+    percentage: number;
+  };
+  students: Array<{
+    studentId: string;
+    nim: string;
+    name: string;
+    status: string;
+    submitted: boolean;
+    score: number;
+    completedAt: string | null;
+  }>;
+}
+
+export interface ClassReportRecapData {
+  assistantName: string;
+  generatedAt: string;
+  class: {
+    id: string;
+    title: string;
+    description: string | null;
+    source: string;
+    courseCode: string | null;
+    groupName: string | null;
+  };
+  reports: Array<{
+    id: string;
+    title: string;
+    reportDate?: string | null;
+  }>;
+  summary: {
+    totalStudents: number;
+    totalReports: number;
+    classAverage: number;
+  };
+  students: Array<{
+    studentId: string;
+    nim: string;
+    name: string;
+    status: string;
+    submittedByReport: Record<string, boolean>;
+    submittedCount: number;
     finalScore: number;
   }>;
 }

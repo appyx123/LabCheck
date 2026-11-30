@@ -804,4 +804,180 @@ describe('LabCheck Full API (Auth, Isolation, Manual + ICLabs Sync, Board, Recap
     expect(clsDetail.modules[0].studentCount).toBe(3);
     expect(clsDetail.modules[0].averageScore).toBeGreaterThan(0);
   });
+
+  it('supports Laporan Praktikum CRUD, idempotent 1-tap toggle, ETag 304, shared access, and recaps', async () => {
+    const owner = await registerUser('Owner Laporan', 'rep-owner@lab.ac.id');
+    const member = await registerUser('Member Laporan', 'rep-member@lab.ac.id');
+    const outsider = await registerUser('Outsider Laporan', 'rep-out@lab.ac.id');
+
+    // Sync class 101 from ICLabs (2 students)
+    const syncRes = await app.request('/api/iclabs/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({
+        identitas: 'asisten@umi.ac.id',
+        password: 'rahasia',
+        classes: [{ externalClassId: '101', title: 'IF201 — Jaringan Komputer (A)' }],
+      }),
+    });
+    const synced = await syncRes.json();
+    const classId = synced.syncedClasses[0].id;
+    const syncCode = synced.syncedClasses[0].syncCode;
+
+    // Member joins class
+    await app.request('/api/classes/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: member.cookie },
+      body: JSON.stringify({ code: syncCode }),
+    });
+
+    // Create 2 reports
+    const r1Res = await app.request(`/api/classes/${classId}/reports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ title: 'Laporan 1: Subnetting', reportDate: '2026-11-30' }),
+    });
+    expect(r1Res.status).toBe(201);
+    const r1 = (await r1Res.json()).report;
+    expect(r1.reportDate).toBe('2026-11-30');
+
+    const r2Res = await app.request(`/api/classes/${classId}/reports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: member.cookie },
+      body: JSON.stringify({ title: 'Laporan 2: Routing' }),
+    });
+    expect(r2Res.status).toBe(201);
+    const r2 = (await r2Res.json()).report;
+    expect(r2.reportDate).toBeNull();
+
+    // Outsider cannot access report board
+    const outBoard = await app.request(`/api/reports/${r1.id}/board`, {
+      headers: { Cookie: outsider.cookie },
+    });
+    expect(outBoard.status).toBe(404);
+
+    // Fetch board + ETag 304
+    const b1 = await app.request(`/api/reports/${r1.id}/board`, {
+      headers: { Cookie: owner.cookie },
+    });
+    expect(b1.status).toBe(200);
+    const etag1 = b1.headers.get('etag');
+    expect(etag1).toBeTruthy();
+    const b1Data = await b1.json();
+    expect(b1Data.students).toHaveLength(2);
+    expect(b1Data.submittedStudentIds).toEqual([]);
+
+    const b304 = await app.request(`/api/reports/${r1.id}/board`, {
+      headers: { Cookie: owner.cookie, 'If-None-Match': etag1! },
+    });
+    expect(b304.status).toBe(304);
+
+    // Member toggles student 1 ON twice (idempotent)
+    const stu1 = b1Data.students[0];
+    const stu2 = b1Data.students[1];
+    for (let i = 0; i < 2; i += 1) {
+      const tRes = await app.request(`/api/reports/${r1.id}/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: member.cookie },
+        body: JSON.stringify({ studentId: stu1.id, completed: true }),
+      });
+      expect(tRes.status).toBe(200);
+    }
+
+    // ETag changed and owner sees submittedStudentIds = [stu1.id]
+    const b2 = await app.request(`/api/reports/${r1.id}/board`, {
+      headers: { Cookie: owner.cookie, 'If-None-Match': etag1! },
+    });
+    expect(b2.status).toBe(200);
+    expect(b2.headers.get('etag')).not.toBe(etag1);
+    expect((await b2.json()).submittedStudentIds).toEqual([stu1.id]);
+
+    // Update report 1 title & date
+    const patchRes = await app.request(`/api/reports/${r1.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ title: 'Laporan 1: Subnetting Revisi', reportDate: '2026-12-01' }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect((await patchRes.json()).report.reportDate).toBe('2026-12-01');
+
+    // Toggle stu1 ON for report 2 as well -> stu1 has 2/2 (100), stu2 has 0/2 (0)
+    await app.request(`/api/reports/${r2.id}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ studentId: stu1.id, completed: true }),
+    });
+
+    // Single report recap
+    const repRecap = await (
+      await app.request(`/api/reports/${r1.id}/recap`, { headers: { Cookie: owner.cookie } })
+    ).json();
+    expect(repRecap.summary).toEqual({
+      totalStudents: 2,
+      submittedCount: 1,
+      pendingCount: 1,
+      percentage: 50,
+    });
+    expect(repRecap.students.find((s: { studentId: string }) => s.studentId === stu1.id).score).toBe(
+      100
+    );
+    expect(repRecap.students.find((s: { studentId: string }) => s.studentId === stu2.id).score).toBe(
+      0
+    );
+
+    // Class-wide reports recap
+    const clsRepRecap = await (
+      await app.request(`/api/classes/${classId}/reports-recap`, {
+        headers: { Cookie: owner.cookie },
+      })
+    ).json();
+    expect(clsRepRecap.summary).toEqual({
+      totalStudents: 2,
+      totalReports: 2,
+      classAverage: 50,
+    });
+    expect(
+      clsRepRecap.students.find((s: { studentId: string }) => s.studentId === stu1.id).finalScore
+    ).toBe(100);
+    expect(
+      clsRepRecap.students.find((s: { studentId: string }) => s.studentId === stu2.id).finalScore
+    ).toBe(0);
+
+    // Re-sync ICLabs preserves report submissions
+    await app.request('/api/iclabs/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({
+        identitas: 'asisten@umi.ac.id',
+        password: 'rahasia',
+        classes: [{ externalClassId: '101', title: 'IF201 — Jaringan Komputer (A)' }],
+      }),
+    });
+    const afterResync = await (
+      await app.request(`/api/reports/${r1.id}/board`, { headers: { Cookie: owner.cookie } })
+    ).json();
+    expect(afterResync.submittedStudentIds).toEqual([stu1.id]);
+
+    // Toggle OFF + delete report 2
+    await app.request(`/api/reports/${r1.id}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ studentId: stu1.id, completed: false }),
+    });
+    const afterOff = await (
+      await app.request(`/api/reports/${r1.id}/board`, { headers: { Cookie: owner.cookie } })
+    ).json();
+    expect(afterOff.submittedStudentIds).toEqual([]);
+
+    const delRes = await app.request(`/api/reports/${r2.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: owner.cookie },
+    });
+    expect(delRes.status).toBe(200);
+
+    const listRes = await (
+      await app.request(`/api/classes/${classId}/reports`, { headers: { Cookie: owner.cookie } })
+    ).json();
+    expect(listRes.reports).toHaveLength(1);
+  });
 });

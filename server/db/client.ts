@@ -72,6 +72,23 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS uq_completion_mod_stu_task ON task_completions (module_id, student_id, task_number)`,
   `CREATE INDEX IF NOT EXISTS idx_completions_module_id ON task_completions (module_id)`,
+  `CREATE TABLE IF NOT EXISTS reports (
+    id TEXT PRIMARY KEY NOT NULL,
+    class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    report_date TEXT,
+    order_index INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reports_class_id ON reports (class_id)`,
+  `CREATE TABLE IF NOT EXISTS report_submissions (
+    id TEXT PRIMARY KEY NOT NULL,
+    report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    student_id TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    completed_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_report_sub_rep_stu ON report_submissions (report_id, student_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_report_subs_report_id ON report_submissions (report_id)`,
 ];
 
 export interface EnsureSchemaReport {

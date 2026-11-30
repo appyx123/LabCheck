@@ -10,7 +10,9 @@ import {
   Copy,
   Download,
   Edit3,
+  FileCheck2,
   FileSpreadsheet,
+  FileText,
   Layers,
   Loader2,
   Minus,
@@ -29,17 +31,26 @@ import { api, isAbortError } from '../lib/api';
 import { formatModuleDate, getTodayDateInput } from '../lib/date';
 import {
   exportClassRecap,
+  exportClassReportRecap,
   parseStudentsFile,
   type StudentImportPreview,
 } from '../lib/spreadsheet';
-import type { ClassItem, ClassRecapData, ModuleItem, StudentItem } from '../types';
+import type {
+  ClassItem,
+  ClassRecapData,
+  ClassReportRecapData,
+  ModuleItem,
+  ReportItem,
+  StudentItem,
+} from '../types';
 import { Modal } from './Modal';
 
 const IclabsSyncModal = lazy(() =>
   import('./IclabsSyncModal').then((m) => ({ default: m.IclabsSyncModal }))
 );
 
-type TabKey = 'modules' | 'students' | 'recap';
+type TabKey = 'modules' | 'reports' | 'students' | 'recap';
+type RecapMode = 'tasks' | 'reports';
 
 const TASK_PRESETS = [2, 3, 4, 5, 6, 8, 10];
 
@@ -49,6 +60,8 @@ interface ClassWorkspaceProps {
   onBack: () => void;
   onOpenBoard: (moduleId: string) => void;
   onOpenModuleRecap: (moduleId: string) => void;
+  onOpenReportBoard: (reportId: string) => void;
+  onOpenReportRecap: (reportId: string) => void;
 }
 
 export function ClassWorkspace({
@@ -57,12 +70,17 @@ export function ClassWorkspace({
   onBack,
   onOpenBoard,
   onOpenModuleRecap,
+  onOpenReportBoard,
+  onOpenReportRecap,
 }: ClassWorkspaceProps) {
   const [tab, setTab] = useState<TabKey>(initialTab);
+  const [recapMode, setRecapMode] = useState<RecapMode>('tasks');
   const [cls, setCls] = useState<ClassItem | null>(null);
   const [modules, setModules] = useState<ModuleItem[]>([]);
+  const [reports, setReports] = useState<ReportItem[]>([]);
   const [students, setStudents] = useState<StudentItem[]>([]);
   const [recap, setRecap] = useState<ClassRecapData | null>(null);
+  const [reportRecap, setReportRecap] = useState<ClassReportRecapData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -75,6 +93,14 @@ export function ClassWorkspace({
   const [modShrinkConfirm, setModShrinkConfirm] = useState(false);
   const [modMenuId, setModMenuId] = useState<string | null>(null);
   const [deleteModTarget, setDeleteModTarget] = useState<ModuleItem | null>(null);
+
+  // Report modals
+  const [repModalOpen, setRepModalOpen] = useState(false);
+  const [editingRep, setEditingRep] = useState<ReportItem | null>(null);
+  const [repTitle, setRepTitle] = useState('');
+  const [repDate, setRepDate] = useState('');
+  const [repMenuId, setRepMenuId] = useState<string | null>(null);
+  const [deleteRepTarget, setDeleteRepTarget] = useState<ReportItem | null>(null);
 
   // Student search & modals
   const [studentQuery, setStudentQuery] = useState('');
@@ -106,7 +132,7 @@ export function ClassWorkspace({
     }
   }
 
-  // Fetch class + modules (with stats) and students in 2 calls instead of 3 (no double modules query)
+  // Fetch class + modules + reports (with stats) and students in 2 calls
   async function loadAll(signal?: AbortSignal) {
     setError('');
     try {
@@ -117,6 +143,7 @@ export function ClassWorkspace({
       if (signal?.aborted) return;
       setCls(clsRes.class);
       setModules(clsRes.modules);
+      setReports(clsRes.reports ?? []);
       setStudents(stuRes.students);
     } catch (err) {
       if (isAbortError(err)) return;
@@ -136,10 +163,26 @@ export function ClassWorkspace({
     }
   }
 
+  async function refreshReportsOnly() {
+    setError('');
+    try {
+      const res = await api.getReports(classId);
+      setReports(res.reports);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat laporan praktikum.');
+    }
+  }
+
   async function loadRecap(signal?: AbortSignal) {
     try {
-      const data = await api.getClassRecap(classId, signal);
-      if (!signal?.aborted) setRecap(data);
+      const [taskData, repData] = await Promise.all([
+        api.getClassRecap(classId, signal),
+        api.getClassReportRecap(classId, signal),
+      ]);
+      if (!signal?.aborted) {
+        setRecap(taskData);
+        setReportRecap(repData);
+      }
     } catch (err) {
       if (isAbortError(err)) return;
       setError(err instanceof Error ? err.message : 'Gagal memuat rekap kelas.');
@@ -147,9 +190,14 @@ export function ClassWorkspace({
   }
 
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setRecap(null);
+    setReportRecap(null);
     void loadAll(controller.signal);
     return () => controller.abort();
   }, [classId]);
@@ -345,17 +393,75 @@ export function ClassWorkspace({
     }
   }
 
+  function openCreateRep() {
+    setEditingRep(null);
+    setRepTitle('');
+    setRepDate(getTodayDateInput());
+    setRepModalOpen(true);
+  }
+
+  function openEditRep(r: ReportItem) {
+    setRepMenuId(null);
+    setEditingRep(r);
+    setRepTitle(r.title);
+    setRepDate(r.reportDate || '');
+    setRepModalOpen(true);
+  }
+
+  async function handleSaveRep(e: FormEvent) {
+    e.preventDefault();
+    if (!repTitle.trim()) return;
+    setSaving(true);
+    try {
+      const normalizedDate = repDate.trim() || null;
+      if (editingRep) {
+        await api.updateReport(editingRep.id, {
+          title: repTitle.trim(),
+          reportDate: normalizedDate,
+        });
+      } else {
+        await api.createReport(classId, {
+          title: repTitle.trim(),
+          reportDate: normalizedDate,
+        });
+      }
+      setRepModalOpen(false);
+      await refreshReportsOnly();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan laporan praktikum.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteRep() {
+    if (!deleteRepTarget) return;
+    setSaving(true);
+    try {
+      await api.deleteReport(deleteRepTarget.id);
+      setDeleteRepTarget(null);
+      await refreshReportsOnly();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menghapus laporan praktikum.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   // Pembulatan ke atas (tanpa desimal)
   const previewWeight =
     modTaskCount > 0 ? Math.min(100, Math.ceil(100 / modTaskCount - 1e-9)) : 0;
 
   return (
     <div className="min-h-dvh bg-[#F6F7F9] flex flex-col">
-      {/* Click-outside backdrop for module menu */}
-      {modMenuId && (
+      {/* Click-outside backdrop for module / report menu */}
+      {(modMenuId || repMenuId) && (
         <div
           className="fixed inset-0 z-10"
-          onClick={() => setModMenuId(null)}
+          onClick={() => {
+            setModMenuId(null);
+            setRepMenuId(null);
+          }}
           aria-hidden="true"
         />
       )}
@@ -391,7 +497,7 @@ export function ClassWorkspace({
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <p className="text-[11px] font-medium text-slate-500 tabular-nums">
-                  {students.length} praktikan · {modules.length} modul
+                  {students.length} praktikan · {modules.length} modul · {reports.length} laporan
                   {(cls?.memberCount ?? 1) > 1 ? ` · ${cls?.memberCount} asisten` : ''}
                 </p>
                 {cls?.syncCode && (
@@ -423,6 +529,7 @@ export function ClassWorkspace({
             {(
               [
                 ['modules', 'Modul', modules.length],
+                ['reports', 'Laporan', reports.length],
                 ['students', 'Praktikan', students.length],
                 ['recap', 'Rekap', null],
               ] as const
@@ -667,6 +774,185 @@ export function ClassWorkspace({
               </div>
             )}
 
+            {/* TAB: REPORTS (LAPORAN PRAKTIKUM) */}
+            {tab === 'reports' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-bold text-slate-900 text-lg">Laporan Praktikum</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Catat pengumpulan laporan praktikum (1 laporan per praktikan).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openCreateRep}
+                    className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-semibold text-sm inline-flex items-center gap-1.5 shadow-sm shadow-slate-900/15 shrink-0 transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Laporan Baru
+                  </button>
+                </div>
+
+                {students.length === 0 && (
+                  <div className="px-4 py-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs text-indigo-950">
+                      <Users className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>
+                        Kelas ini belum memiliki praktikan. Tambahkan atau impor daftar praktikan
+                        terlebih dahulu.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('students')}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0 transition self-start sm:self-auto"
+                    >
+                      Kelola Praktikan
+                    </button>
+                  </div>
+                )}
+
+                {reports.length === 0 ? (
+                  <div className="surface-card rounded-2xl p-10 text-center">
+                    <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 inline-flex items-center justify-center mx-auto mb-3.5">
+                      <FileText className="w-6 h-6" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      Belum ada laporan praktikum
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
+                      Buat daftar laporan praktikum (mis. Laporan Modul 1 atau Laporan Akhir) untuk
+                      mencatat pengumpulan tiap praktikan dengan 1 ketukan.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openCreateRep}
+                      className="mt-5 min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Tambah Laporan Pertama
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {reports.map((r) => {
+                      const pct = r.percentage ?? 0;
+                      const submitted = r.submittedCount ?? 0;
+                      const totalStu = r.studentCount ?? students.length;
+                      return (
+                        <div
+                          key={r.id}
+                          className="relative surface-card surface-card-hover rounded-2xl flex flex-col"
+                        >
+                          <div className="p-5 pr-14 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => onOpenReportBoard(r.id)}
+                              className="text-left block w-full focus:outline-none"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-600">
+                                  1 laporan / praktikan
+                                </span>
+                                {r.reportDate && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50/70 text-[11px] font-medium text-indigo-700 tabular-nums">
+                                    <Calendar className="w-3 h-3 shrink-0" />
+                                    {formatModuleDate(r.reportDate)}
+                                  </span>
+                                )}
+                              </div>
+                              <h3 className="font-semibold text-slate-900 text-base leading-snug">
+                                {r.title}
+                              </h3>
+                            </button>
+
+                            <div className="mt-4 space-y-2">
+                              <div className="flex items-center justify-between text-xs tabular-nums">
+                                <span className="text-slate-500">
+                                  Sudah kumpul{' '}
+                                  <strong className="font-semibold text-slate-800">
+                                    {submitted}/{totalStu}
+                                  </strong>
+                                </span>
+                                <span className="font-bold text-slate-900">
+                                  <span className={pct >= 100 ? 'text-emerald-600' : ''}>
+                                    {pct}%
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className="h-full bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-full transition-all duration-300"
+                                  style={{ width: `${Math.min(100, pct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="absolute top-3 right-3 z-20">
+                            <button
+                              type="button"
+                              aria-label="Aksi laporan"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRepMenuId(repMenuId === r.id ? null : r.id);
+                              }}
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition"
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+                            {repMenuId === r.id && (
+                              <div className="absolute right-0 mt-1 w-44 rounded-xl bg-white shadow-xl shadow-slate-900/10 ring-1 ring-slate-200/80 py-1.5 z-30 animate-fade-in">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditRep(r)}
+                                  className="w-full min-h-[42px] px-3.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition"
+                                >
+                                  <Edit3 className="w-4 h-4 text-slate-400" />
+                                  Edit Laporan
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRepMenuId(null);
+                                    setDeleteRepTarget(r);
+                                  }}
+                                  className="w-full min-h-[42px] px-3.5 text-left text-sm font-medium text-rose-600 hover:bg-rose-50 flex items-center gap-2.5 transition"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                  Hapus Laporan
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 border-t border-slate-100 divide-x divide-slate-100 text-xs font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => onOpenReportBoard(r.id)}
+                              className="min-h-[46px] text-indigo-700 hover:bg-indigo-50/50 rounded-bl-2xl inline-flex items-center justify-center gap-1.5 transition"
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              Buka Board
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenReportRecap(r.id)}
+                              className="min-h-[46px] text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded-br-2xl inline-flex items-center justify-center gap-1.5 transition"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" />
+                              Lihat Rekap
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* TAB: STUDENTS */}
             {tab === 'students' && (
               <div className="space-y-4">
@@ -820,7 +1106,41 @@ export function ClassWorkspace({
             {/* TAB: CLASS RECAP */}
             {tab === 'recap' && (
               <div className="space-y-5">
-                {!recap ? (
+                {/* Switcher: Rekap Tugas vs Rekap Laporan */}
+                <div className="inline-flex items-center bg-slate-100/90 p-1 rounded-xl gap-1 no-print">
+                  {(
+                    [
+                      ['tasks', 'Rekap Tugas', modules.length],
+                      ['reports', 'Rekap Laporan', reports.length],
+                    ] as const
+                  ).map(([key, label, count]) => {
+                    const active = recapMode === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setRecapMode(key)}
+                        className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-900'
+                        }`}
+                      >
+                        <span>{label}</span>
+                        <span
+                          className={`text-[11px] tabular-nums px-1.5 rounded-full ${
+                            active ? 'bg-slate-100 text-slate-700' : 'text-slate-400'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {recapMode === 'tasks' ? (
+                  !recap ? (
                   <div className="space-y-4">
                     <div className="grid grid-cols-3 gap-3">
                       {[1, 2, 3].map((i) => (
@@ -1073,6 +1393,264 @@ export function ClassWorkspace({
                       </>
                     )}
                   </>
+                )
+                ) : !reportRecap ? (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-3 gap-3">
+                      {[1, 2, 3].map((i) => (
+                        <div key={i} className="surface-card rounded-2xl p-4 space-y-2">
+                          <div className="h-3 w-16 rounded skeleton-shimmer" />
+                          <div className="h-6 w-12 rounded-md skeleton-shimmer" />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="surface-card rounded-2xl p-5 space-y-3">
+                      {[1, 2, 3, 4, 5].map((i) => (
+                        <div key={i} className="h-9 rounded-lg skeleton-shimmer" />
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="hidden print-only mb-4 pb-3 border-b border-slate-800">
+                      <h1 className="text-base font-bold">
+                        REKAP LAPORAN PRAKTIKUM — {reportRecap.class.title}
+                      </h1>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Asisten: {reportRecap.assistantName} · Praktikan:{' '}
+                        {reportRecap.summary.totalStudents} · Laporan:{' '}
+                        {reportRecap.summary.totalReports} · Rata-rata:{' '}
+                        {reportRecap.summary.classAverage} ·{' '}
+                        {new Date(reportRecap.generatedAt).toLocaleDateString('id-ID', {
+                          day: '2-digit',
+                          month: 'long',
+                          year: 'numeric',
+                        })}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+                      <div>
+                        <h2 className="font-bold text-slate-900 text-lg">
+                          Rekap Laporan Praktikum
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Status pengumpulan laporan lintas pertemuan · siap ekspor Excel/CSV & cetak
+                          A4.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => exportClassReportRecap(reportRecap, 'xlsx')}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
+                        >
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                          Excel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => exportClassReportRecap(reportRecap, 'csv')}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
+                        >
+                          <Download className="w-4 h-4 text-slate-500" />
+                          CSV
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-sm shadow-slate-900/15 transition"
+                        >
+                          <Printer className="w-4 h-4" />
+                          Cetak PDF
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 no-print">
+                      <div className="surface-card rounded-2xl p-3.5 sm:p-4 flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 hidden sm:inline-flex items-center justify-center shrink-0">
+                          <TrendingUp className="w-5 h-5" />
+                        </span>
+                        <div>
+                          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+                            Rata-rata
+                          </p>
+                          <p className="text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-0.5 leading-tight">
+                            {reportRecap.summary.classAverage}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="surface-card rounded-2xl p-3.5 sm:p-4 flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 hidden sm:inline-flex items-center justify-center shrink-0">
+                          <Users className="w-5 h-5" />
+                        </span>
+                        <div>
+                          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+                            Praktikan
+                          </p>
+                          <p className="text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-0.5 leading-tight">
+                            {reportRecap.summary.totalStudents}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="surface-card rounded-2xl p-3.5 sm:p-4 flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 hidden sm:inline-flex items-center justify-center shrink-0">
+                          <FileText className="w-5 h-5" />
+                        </span>
+                        <div>
+                          <p className="text-[11px] sm:text-xs font-medium text-slate-500">
+                            Laporan
+                          </p>
+                          <p className="text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-0.5 leading-tight">
+                            {reportRecap.summary.totalReports}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {reportRecap.students.length === 0 ? (
+                      <div className="surface-card rounded-2xl p-10 text-center text-xs text-slate-500 no-print">
+                        Belum ada data praktikan untuk direkap.
+                      </div>
+                    ) : (
+                      <>
+                        {/* Mobile List */}
+                        <div className="surface-card rounded-2xl divide-y divide-slate-100 md:hidden no-print overflow-hidden">
+                          {reportRecap.students.map((st, idx) => {
+                            const isFull = st.finalScore >= 100;
+                            return (
+                              <div key={st.studentId} className="p-4">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2.5 min-w-0">
+                                    <span
+                                      title={`Nomor meja ${idx + 1}`}
+                                      className="min-w-[28px] h-7 px-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-mono font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mt-0.5"
+                                    >
+                                      {idx + 1}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-sm text-slate-900 truncate">
+                                        {st.name}
+                                      </p>
+                                      <p className="text-xs font-mono text-slate-500 tabular-nums mt-0.5">
+                                        {st.nim}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-lg text-sm font-bold tabular-nums shrink-0 ${
+                                      isFull
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : st.finalScore > 0
+                                          ? 'bg-slate-100 text-slate-900'
+                                          : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {st.finalScore}
+                                  </span>
+                                </div>
+                                {reportRecap.reports.length > 0 && (
+                                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-xs tabular-nums">
+                                    {reportRecap.reports.map((r, rIdx) => {
+                                      const done = Boolean(st.submittedByReport[r.id]);
+                                      return (
+                                        <span
+                                          key={r.id}
+                                          className={`px-2 py-0.5 rounded-md border ${
+                                            done
+                                              ? 'bg-emerald-50 border-emerald-200/80 text-emerald-800'
+                                              : 'bg-slate-50 border-slate-200/70 text-slate-400'
+                                          }`}
+                                        >
+                                          L{rIdx + 1}{' '}
+                                          <strong className="font-semibold">
+                                            {done ? '✓' : '·'}
+                                          </strong>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Desktop + Print Table */}
+                        <div className="hidden md:block print-only surface-card rounded-2xl overflow-hidden">
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-sm print-table">
+                              <thead>
+                                <tr className="bg-slate-50/90 border-b border-slate-200/80 text-left text-xs font-semibold text-slate-500">
+                                  <th className="py-3 px-4 w-11">#</th>
+                                  <th className="py-3 px-3">NIM</th>
+                                  <th className="py-3 px-3">Nama Praktikan</th>
+                                  {reportRecap.reports.map((r, idx) => (
+                                    <th
+                                      key={r.id}
+                                      title={
+                                        r.reportDate
+                                          ? `${r.title} (${formatModuleDate(r.reportDate)})`
+                                          : r.title
+                                      }
+                                      className="py-3 px-3 text-center"
+                                    >
+                                      L{idx + 1}
+                                    </th>
+                                  ))}
+                                  <th className="py-3 px-4 text-right">Akhir</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 tabular-nums">
+                                {reportRecap.students.map((st, idx) => {
+                                  const isFull = st.finalScore >= 100;
+                                  return (
+                                    <tr key={st.studentId} className="hover:bg-slate-50/80 transition">
+                                      <td className="py-2.5 px-4 text-slate-400 text-xs">
+                                        {idx + 1}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-xs text-slate-500">
+                                        {st.nim}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-semibold text-slate-900">
+                                        {st.name}
+                                      </td>
+                                      {reportRecap.reports.map((r) => {
+                                        const done = Boolean(st.submittedByReport[r.id]);
+                                        return (
+                                          <td key={r.id} className="py-2.5 px-3 text-center">
+                                            {done ? (
+                                              <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 font-bold text-xs">
+                                                ✓
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-300">·</span>
+                                            )}
+                                          </td>
+                                        );
+                                      })}
+                                      <td className="py-2.5 px-4 text-right">
+                                        <span
+                                          className={`inline-flex items-center justify-center min-w-[38px] px-2 py-0.5 rounded-lg text-xs font-bold ${
+                                            isFull
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : 'text-slate-900'
+                                          }`}
+                                        >
+                                          {st.finalScore}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -1082,10 +1660,11 @@ export function ClassWorkspace({
 
       {/* Mobile Bottom Navigation with Active Pill */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/80 safe-bottom no-print">
-        <div className="grid grid-cols-3 px-2 py-1.5 gap-1">
+        <div className="grid grid-cols-4 px-2 py-1.5 gap-1">
           {(
             [
               ['modules', 'Modul', Layers],
+              ['reports', 'Laporan', FileText],
               ['students', 'Praktikan', Users],
               ['recap', 'Rekap', BarChart3],
             ] as const
@@ -1259,6 +1838,92 @@ export function ClassWorkspace({
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
               Ya, Hapus Modul
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Modal Add/Edit Report */}
+      <Modal
+        open={repModalOpen}
+        onClose={() => setRepModalOpen(false)}
+        title={editingRep ? 'Edit Laporan Praktikum' : 'Laporan Praktikum Baru'}
+        subtitle="Setiap praktikan memiliki 1 status pengumpulan laporan (Sudah / Belum)."
+      >
+        <form onSubmit={handleSaveRep} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Nama Laporan
+            </label>
+            <input
+              type="text"
+              required
+              value={repTitle}
+              onChange={(e) => setRepTitle(e.target.value)}
+              placeholder="Mis. Laporan Modul 1: Subnetting"
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Tanggal Laporan <span className="text-slate-400 font-normal">(opsional)</span>
+            </label>
+            <input
+              type="date"
+              value={repDate}
+              onChange={(e) => setRepDate(e.target.value)}
+              className="w-full min-h-[46px] px-3.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white text-base text-slate-900 tabular-nums focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition"
+            />
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => setRepModalOpen(false)}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-sm transition"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              {editingRep ? 'Simpan Perubahan' : 'Buat Laporan'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Confirm Delete Report */}
+      <Modal
+        open={Boolean(deleteRepTarget)}
+        onClose={() => setDeleteRepTarget(null)}
+        title="Hapus laporan praktikum?"
+        subtitle="Seluruh data ceklis pengumpulan pada laporan ini akan ikut terhapus."
+      >
+        <div className="space-y-4">
+          <p className="text-sm font-semibold text-slate-900 bg-slate-50 border border-slate-200/90 rounded-xl px-4 py-3">
+            {deleteRepTarget?.title}
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={() => setDeleteRepTarget(null)}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-sm transition"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleDeleteRep}
+              className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              Ya, Hapus Laporan
             </button>
           </div>
         </div>
