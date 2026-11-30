@@ -13,7 +13,14 @@ import {
 } from 'lucide-react';
 import { api, isAbortError } from '../lib/api';
 import { formatModuleDate } from '../lib/date';
+import {
+  nextSortState,
+  sortByStudentField,
+  type SortDirection,
+  type StudentSortField,
+} from '../lib/sort';
 import type { BoardData, StudentItem } from '../types';
+import { SortableHeaderButton, StudentSortControl } from './StudentSortControl';
 
 type FilterMode = 'all' | 'incomplete' | 'complete';
 
@@ -279,6 +286,8 @@ export function BoardChecklist({
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [sortField, setSortField] = useState<StudentSortField>('seat');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [pendingCount, setPendingCount] = useState(0);
@@ -704,6 +713,23 @@ export function BoardChecklist({
     });
   }, [board, completions, filter, query, seatNumberById]);
 
+  const sortedVisibleStudents = useMemo(
+    () =>
+      sortByStudentField(
+        visibleStudents,
+        (st) => seatNumberById.get(st.id) ?? 0,
+        sortField,
+        sortDir
+      ),
+    [visibleStudents, seatNumberById, sortField, sortDir]
+  );
+
+  function handleSortHeader(col: StudentSortField) {
+    const next = nextSortState({ field: sortField, direction: sortDir }, col);
+    setSortField(next.field);
+    setSortDir(next.direction);
+  }
+
   if (loading) {
     return (
       <div className="min-h-dvh bg-[#F6F7F9] flex flex-col">
@@ -956,6 +982,22 @@ export function BoardChecklist({
             </div>
           </div>
 
+          {/* Sort Control (Meja / NIM / Nama · Asc / Desc) */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="hidden sm:inline text-[11px] font-medium text-slate-400">
+              Urutkan:
+            </span>
+            <StudentSortControl
+              field={sortField}
+              direction={sortDir}
+              onChange={(f, d) => {
+                setSortField(f);
+                setSortDir(d);
+              }}
+              className="w-full sm:w-auto"
+            />
+          </div>
+
           {syncError && (
             <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
@@ -1014,7 +1056,7 @@ export function BoardChecklist({
         ) : !isDesktop ? (
           /* MOBILE (1-col) & TABLET (2-col) */
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {visibleStudents.map((st, idx) => (
+            {sortedVisibleStudents.map((st, idx) => (
               <StudentBoardCard
                 key={st.id}
                 student={st}
@@ -1034,11 +1076,34 @@ export function BoardChecklist({
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr className="bg-slate-50/90 border-b border-slate-200/80 text-left text-xs font-semibold text-slate-500">
-                    <th className="py-3 px-4 w-12" title="Nomor Meja">
-                      No
+                    <th className="py-3 px-4 w-16" title="Nomor Meja">
+                      <SortableHeaderButton
+                        label="No"
+                        column="seat"
+                        activeField={sortField}
+                        direction={sortDir}
+                        onSort={handleSortHeader}
+                        title="Urutkan berdasarkan Nomor Meja"
+                      />
                     </th>
-                    <th className="py-3 px-3 w-36">NIM</th>
-                    <th className="py-3 px-3 min-w-[200px]">Nama Praktikan</th>
+                    <th className="py-3 px-3 w-36">
+                      <SortableHeaderButton
+                        label="NIM"
+                        column="nim"
+                        activeField={sortField}
+                        direction={sortDir}
+                        onSort={handleSortHeader}
+                      />
+                    </th>
+                    <th className="py-3 px-3 min-w-[200px]">
+                      <SortableHeaderButton
+                        label="Nama Praktikan"
+                        column="name"
+                        activeField={sortField}
+                        direction={sortDir}
+                        onSort={handleSortHeader}
+                      />
+                    </th>
                     {taskNumbers.map((num) => (
                       <th key={num} className="py-3 px-1 text-center w-12">
                         T{num}
@@ -1049,7 +1114,7 @@ export function BoardChecklist({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums">
-                  {visibleStudents.map((st, idx) => (
+                  {sortedVisibleStudents.map((st, idx) => (
                     <StudentBoardRow
                       key={st.id}
                       student={st}

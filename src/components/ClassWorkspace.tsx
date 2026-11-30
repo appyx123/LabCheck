@@ -30,6 +30,12 @@ import {
 import { api, isAbortError } from '../lib/api';
 import { formatModuleDate, getTodayDateInput } from '../lib/date';
 import {
+  nextSortState,
+  sortByStudentField,
+  type SortDirection,
+  type StudentSortField,
+} from '../lib/sort';
+import {
   exportClassRecap,
   exportClassReportRecap,
   parseStudentsFile,
@@ -44,6 +50,7 @@ import type {
   StudentItem,
 } from '../types';
 import { Modal } from './Modal';
+import { SortableHeaderButton, StudentSortControl } from './StudentSortControl';
 
 const IclabsSyncModal = lazy(() =>
   import('./IclabsSyncModal').then((m) => ({ default: m.IclabsSyncModal }))
@@ -102,8 +109,12 @@ export function ClassWorkspace({
   const [repMenuId, setRepMenuId] = useState<string | null>(null);
   const [deleteRepTarget, setDeleteRepTarget] = useState<ReportItem | null>(null);
 
-  // Student search & modals
+  // Student search, sort & modals
   const [studentQuery, setStudentQuery] = useState('');
+  const [studentSortField, setStudentSortField] = useState<StudentSortField>('seat');
+  const [studentSortDir, setStudentSortDir] = useState<SortDirection>('asc');
+  const [recapSortField, setRecapSortField] = useState<StudentSortField>('seat');
+  const [recapSortDir, setRecapSortDir] = useState<SortDirection>('asc');
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<StudentItem | null>(null);
   const [stuNim, setStuNim] = useState('');
@@ -219,16 +230,61 @@ export function ClassWorkspace({
 
   const filteredStudents = useMemo(() => {
     const q = studentQuery.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter((s) => {
-      const seatNo = String(seatNumberById.get(s.id) ?? '');
-      return (
-        seatNo === q ||
-        s.nim.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q)
-      );
-    });
-  }, [students, studentQuery, seatNumberById]);
+    const matched = !q
+      ? students
+      : students.filter((s) => {
+          const seatNo = String(seatNumberById.get(s.id) ?? '');
+          return (
+            seatNo === q ||
+            s.nim.toLowerCase().includes(q) ||
+            s.name.toLowerCase().includes(q)
+          );
+        });
+    return sortByStudentField(
+      matched,
+      (s) => seatNumberById.get(s.id) ?? 0,
+      studentSortField,
+      studentSortDir
+    );
+  }, [students, studentQuery, seatNumberById, studentSortField, studentSortDir]);
+
+  const recapSeatById = useMemo(() => {
+    const map = new Map<string, number>();
+    recap?.students.forEach((st, idx) => map.set(st.studentId, idx + 1));
+    return map;
+  }, [recap]);
+
+  const sortedRecapStudents = useMemo(() => {
+    if (!recap) return [];
+    return sortByStudentField(
+      recap.students,
+      (st) => recapSeatById.get(st.studentId) ?? 0,
+      recapSortField,
+      recapSortDir
+    );
+  }, [recap, recapSeatById, recapSortField, recapSortDir]);
+
+  const reportRecapSeatById = useMemo(() => {
+    const map = new Map<string, number>();
+    reportRecap?.students.forEach((st, idx) => map.set(st.studentId, idx + 1));
+    return map;
+  }, [reportRecap]);
+
+  const sortedReportRecapStudents = useMemo(() => {
+    if (!reportRecap) return [];
+    return sortByStudentField(
+      reportRecap.students,
+      (st) => reportRecapSeatById.get(st.studentId) ?? 0,
+      recapSortField,
+      recapSortDir
+    );
+  }, [reportRecap, reportRecapSeatById, recapSortField, recapSortDir]);
+
+  function handleRecapSortHeader(col: StudentSortField) {
+    const next = nextSortState({ field: recapSortField, direction: recapSortDir }, col);
+    setRecapSortField(next.field);
+    setRecapSortDir(next.direction);
+  }
 
   function openCreateMod() {
     setEditingMod(null);
@@ -1000,25 +1056,35 @@ export function ClassWorkspace({
                   </div>
                 </div>
 
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={studentQuery}
-                    onChange={(e) => setStudentQuery(e.target.value)}
-                    placeholder="Cari no. meja, NIM, atau nama praktikan..."
-                    className="w-full min-h-[44px] pl-10 pr-11 rounded-xl border border-slate-200/90 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition shadow-2xs"
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={studentQuery}
+                      onChange={(e) => setStudentQuery(e.target.value)}
+                      placeholder="Cari no. meja, NIM, atau nama praktikan..."
+                      className="w-full min-h-[44px] pl-10 pr-11 rounded-xl border border-slate-200/90 bg-white text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition shadow-2xs"
+                    />
+                    {studentQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentQuery('')}
+                        aria-label="Hapus pencarian"
+                        className="min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-slate-400 hover:text-slate-900"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  <StudentSortControl
+                    field={studentSortField}
+                    direction={studentSortDir}
+                    onChange={(f, d) => {
+                      setStudentSortField(f);
+                      setStudentSortDir(d);
+                    }}
                   />
-                  {studentQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setStudentQuery('')}
-                      aria-label="Hapus pencarian"
-                      className="min-h-[44px] min-w-[44px] absolute right-0 top-1/2 -translate-y-1/2 inline-flex items-center justify-center text-slate-400 hover:text-slate-900"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
                 </div>
 
                 {studentQuery && filteredStudents.length > 0 && (
@@ -1106,37 +1172,47 @@ export function ClassWorkspace({
             {/* TAB: CLASS RECAP */}
             {tab === 'recap' && (
               <div className="space-y-5">
-                {/* Switcher: Rekap Tugas vs Rekap Laporan */}
-                <div className="inline-flex items-center bg-slate-100/90 p-1 rounded-xl gap-1 no-print">
-                  {(
-                    [
-                      ['tasks', 'Rekap Tugas', modules.length],
-                      ['reports', 'Rekap Laporan', reports.length],
-                    ] as const
-                  ).map(([key, label, count]) => {
-                    const active = recapMode === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setRecapMode(key)}
-                        className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition ${
-                          active
-                            ? 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-900'
-                        }`}
-                      >
-                        <span>{label}</span>
-                        <span
-                          className={`text-[11px] tabular-nums px-1.5 rounded-full ${
-                            active ? 'bg-slate-100 text-slate-700' : 'text-slate-400'
+                {/* Switcher: Rekap Tugas vs Rekap Laporan + Sort Control */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
+                  <div className="inline-flex items-center bg-slate-100/90 p-1 rounded-xl gap-1 self-start">
+                    {(
+                      [
+                        ['tasks', 'Rekap Tugas', modules.length],
+                        ['reports', 'Rekap Laporan', reports.length],
+                      ] as const
+                    ).map(([key, label, count]) => {
+                      const active = recapMode === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setRecapMode(key)}
+                          className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-900'
                           }`}
                         >
-                          {count}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span>{label}</span>
+                          <span
+                            className={`text-[11px] tabular-nums px-1.5 rounded-full ${
+                              active ? 'bg-slate-100 text-slate-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <StudentSortControl
+                    field={recapSortField}
+                    direction={recapSortDir}
+                    onChange={(f, d) => {
+                      setRecapSortField(f);
+                      setRecapSortDir(d);
+                    }}
+                  />
                 </div>
 
                 {recapMode === 'tasks' ? (
@@ -1184,7 +1260,9 @@ export function ClassWorkspace({
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => exportClassRecap(recap, 'xlsx')}
+                          onClick={() =>
+                            exportClassRecap({ ...recap, students: sortedRecapStudents }, 'xlsx')
+                          }
                           className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
                         >
                           <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -1192,7 +1270,9 @@ export function ClassWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => exportClassRecap(recap, 'csv')}
+                          onClick={() =>
+                            exportClassRecap({ ...recap, students: sortedRecapStudents }, 'csv')
+                          }
                           className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
                         >
                           <Download className="w-4 h-4 text-slate-500" />
@@ -1260,17 +1340,18 @@ export function ClassWorkspace({
                       <>
                         {/* Mobile List */}
                         <div className="surface-card rounded-2xl divide-y divide-slate-100 md:hidden no-print overflow-hidden">
-                          {recap.students.map((st, idx) => {
+                          {sortedRecapStudents.map((st, idx) => {
+                            const seatNo = recapSeatById.get(st.studentId) ?? idx + 1;
                             const isFull = st.finalScore >= 100;
                             return (
                               <div key={st.studentId} className="p-4">
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="flex items-start gap-2.5 min-w-0">
                                     <span
-                                      title={`Nomor meja ${idx + 1}`}
+                                      title={`Nomor meja ${seatNo}`}
                                       className="min-w-[28px] h-7 px-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-mono font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mt-0.5"
                                     >
-                                      {idx + 1}
+                                      {seatNo}
                                     </span>
                                     <div className="min-w-0">
                                       <p className="font-semibold text-sm text-slate-900 truncate">
@@ -1324,9 +1405,34 @@ export function ClassWorkspace({
                             <table className="w-full text-sm print-table">
                               <thead>
                                 <tr className="bg-slate-50/90 border-b border-slate-200/80 text-left text-xs font-semibold text-slate-500">
-                                  <th className="py-3 px-4 w-11">#</th>
-                                  <th className="py-3 px-3">NIM</th>
-                                  <th className="py-3 px-3">Nama Praktikan</th>
+                                  <th className="py-3 px-4 w-14">
+                                    <SortableHeaderButton
+                                      label="No"
+                                      column="seat"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                      title="Urutkan berdasarkan Nomor Meja"
+                                    />
+                                  </th>
+                                  <th className="py-3 px-3">
+                                    <SortableHeaderButton
+                                      label="NIM"
+                                      column="nim"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                    />
+                                  </th>
+                                  <th className="py-3 px-3">
+                                    <SortableHeaderButton
+                                      label="Nama Praktikan"
+                                      column="name"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                    />
+                                  </th>
                                   {recap.modules.map((m, idx) => (
                                     <th
                                       key={m.id}
@@ -1344,12 +1450,13 @@ export function ClassWorkspace({
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 tabular-nums">
-                                {recap.students.map((st, idx) => {
+                                {sortedRecapStudents.map((st, idx) => {
+                                  const seatNo = recapSeatById.get(st.studentId) ?? idx + 1;
                                   const isFull = st.finalScore >= 100;
                                   return (
                                     <tr key={st.studentId} className="hover:bg-slate-50/80 transition">
-                                      <td className="py-2.5 px-4 text-slate-400 text-xs">
-                                        {idx + 1}
+                                      <td className="py-2.5 px-4 text-slate-400 text-xs font-mono">
+                                        {seatNo}
                                       </td>
                                       <td className="py-2.5 px-3 font-mono text-xs text-slate-500">
                                         {st.nim}
@@ -1442,7 +1549,12 @@ export function ClassWorkspace({
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => exportClassReportRecap(reportRecap, 'xlsx')}
+                          onClick={() =>
+                            exportClassReportRecap(
+                              { ...reportRecap, students: sortedReportRecapStudents },
+                              'xlsx'
+                            )
+                          }
                           className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
                         >
                           <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -1450,7 +1562,12 @@ export function ClassWorkspace({
                         </button>
                         <button
                           type="button"
-                          onClick={() => exportClassReportRecap(reportRecap, 'csv')}
+                          onClick={() =>
+                            exportClassReportRecap(
+                              { ...reportRecap, students: sortedReportRecapStudents },
+                              'csv'
+                            )
+                          }
                           className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
                         >
                           <Download className="w-4 h-4 text-slate-500" />
@@ -1517,17 +1634,18 @@ export function ClassWorkspace({
                       <>
                         {/* Mobile List */}
                         <div className="surface-card rounded-2xl divide-y divide-slate-100 md:hidden no-print overflow-hidden">
-                          {reportRecap.students.map((st, idx) => {
+                          {sortedReportRecapStudents.map((st, idx) => {
+                            const seatNo = reportRecapSeatById.get(st.studentId) ?? idx + 1;
                             const isFull = st.finalScore >= 100;
                             return (
                               <div key={st.studentId} className="p-4">
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="flex items-start gap-2.5 min-w-0">
                                     <span
-                                      title={`Nomor meja ${idx + 1}`}
+                                      title={`Nomor meja ${seatNo}`}
                                       className="min-w-[28px] h-7 px-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-mono font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mt-0.5"
                                     >
-                                      {idx + 1}
+                                      {seatNo}
                                     </span>
                                     <div className="min-w-0">
                                       <p className="font-semibold text-sm text-slate-900 truncate">
@@ -1583,9 +1701,34 @@ export function ClassWorkspace({
                             <table className="w-full text-sm print-table">
                               <thead>
                                 <tr className="bg-slate-50/90 border-b border-slate-200/80 text-left text-xs font-semibold text-slate-500">
-                                  <th className="py-3 px-4 w-11">#</th>
-                                  <th className="py-3 px-3">NIM</th>
-                                  <th className="py-3 px-3">Nama Praktikan</th>
+                                  <th className="py-3 px-4 w-14">
+                                    <SortableHeaderButton
+                                      label="No"
+                                      column="seat"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                      title="Urutkan berdasarkan Nomor Meja"
+                                    />
+                                  </th>
+                                  <th className="py-3 px-3">
+                                    <SortableHeaderButton
+                                      label="NIM"
+                                      column="nim"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                    />
+                                  </th>
+                                  <th className="py-3 px-3">
+                                    <SortableHeaderButton
+                                      label="Nama Praktikan"
+                                      column="name"
+                                      activeField={recapSortField}
+                                      direction={recapSortDir}
+                                      onSort={handleRecapSortHeader}
+                                    />
+                                  </th>
                                   {reportRecap.reports.map((r, idx) => (
                                     <th
                                       key={r.id}
@@ -1603,12 +1746,13 @@ export function ClassWorkspace({
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 tabular-nums">
-                                {reportRecap.students.map((st, idx) => {
+                                {sortedReportRecapStudents.map((st, idx) => {
+                                  const seatNo = reportRecapSeatById.get(st.studentId) ?? idx + 1;
                                   const isFull = st.finalScore >= 100;
                                   return (
                                     <tr key={st.studentId} className="hover:bg-slate-50/80 transition">
-                                      <td className="py-2.5 px-4 text-slate-400 text-xs">
-                                        {idx + 1}
+                                      <td className="py-2.5 px-4 text-slate-400 text-xs font-mono">
+                                        {seatNo}
                                       </td>
                                       <td className="py-2.5 px-3 font-mono text-xs text-slate-500">
                                         {st.nim}

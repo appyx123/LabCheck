@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -12,9 +12,16 @@ import {
 } from 'lucide-react';
 import { api, isAbortError } from '../lib/api';
 import { formatModuleDate } from '../lib/date';
+import {
+  nextSortState,
+  sortByStudentField,
+  type SortDirection,
+  type StudentSortField,
+} from '../lib/sort';
 import { exportModuleRecap } from '../lib/spreadsheet';
 import type { ModuleRecapData } from '../types';
 import { RecapSkeleton } from './PageSkeletons';
+import { SortableHeaderButton, StudentSortControl } from './StudentSortControl';
 
 interface ModuleRecapViewProps {
   moduleId: string;
@@ -30,6 +37,30 @@ export function ModuleRecapView({
   const [recap, setRecap] = useState<ModuleRecapData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [sortField, setSortField] = useState<StudentSortField>('seat');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
+
+  const seatNumberById = useMemo(() => {
+    const map = new Map<string, number>();
+    recap?.students.forEach((st, idx) => map.set(st.studentId, idx + 1));
+    return map;
+  }, [recap]);
+
+  const sortedStudents = useMemo(() => {
+    if (!recap) return [];
+    return sortByStudentField(
+      recap.students,
+      (st) => seatNumberById.get(st.studentId) ?? 0,
+      sortField,
+      sortDir
+    );
+  }, [recap, seatNumberById, sortField, sortDir]);
+
+  function handleSortHeader(col: StudentSortField) {
+    const next = nextSortState({ field: sortField, direction: sortDir }, col);
+    setSortField(next.field);
+    setSortDir(next.direction);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,7 +171,7 @@ export function ModuleRecapView({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => exportModuleRecap(recap, 'xlsx')}
+              onClick={() => exportModuleRecap({ ...recap, students: sortedStudents }, 'xlsx')}
               className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -148,7 +179,7 @@ export function ModuleRecapView({
             </button>
             <button
               type="button"
-              onClick={() => exportModuleRecap(recap, 'csv')}
+              onClick={() => exportModuleRecap({ ...recap, students: sortedStudents }, 'csv')}
               className="min-h-[42px] px-3.5 rounded-xl bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
             >
               <Download className="w-4 h-4 text-slate-500" />
@@ -239,9 +270,25 @@ export function ModuleRecapView({
           </div>
         </section>
 
+        {/* Sort Bar */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Daftar Nilai Praktikan
+          </p>
+          <StudentSortControl
+            field={sortField}
+            direction={sortDir}
+            onChange={(f, d) => {
+              setSortField(f);
+              setSortDir(d);
+            }}
+          />
+        </div>
+
         {/* Mobile List */}
         <div className="surface-card rounded-2xl divide-y divide-slate-100 md:hidden no-print overflow-hidden">
-          {recap.students.map((st, idx) => {
+          {sortedStudents.map((st, idx) => {
+            const seatNo = seatNumberById.get(st.studentId) ?? idx + 1;
             const doneSet = new Set(st.completedTasks);
             const isFull = st.score >= 100;
             return (
@@ -249,10 +296,10 @@ export function ModuleRecapView({
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <span
-                      title={`Nomor meja ${idx + 1}`}
+                      title={`Nomor meja ${seatNo}`}
                       className="min-w-[28px] h-7 px-1.5 rounded-lg bg-slate-100 text-slate-600 text-xs font-mono font-semibold inline-flex items-center justify-center shrink-0 tabular-nums mt-0.5"
                     >
-                      {idx + 1}
+                      {seatNo}
                     </span>
                     <div className="min-w-0">
                       <p className="font-semibold text-sm text-slate-900 truncate">{st.name}</p>
@@ -299,9 +346,34 @@ export function ModuleRecapView({
             <table className="w-full text-sm print-table">
               <thead>
                 <tr className="bg-slate-50/90 border-b border-slate-200/80 text-left text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4 w-11">#</th>
-                  <th className="py-3 px-3">NIM</th>
-                  <th className="py-3 px-3">Nama Praktikan</th>
+                  <th className="py-3 px-4 w-14">
+                    <SortableHeaderButton
+                      label="No"
+                      column="seat"
+                      activeField={sortField}
+                      direction={sortDir}
+                      onSort={handleSortHeader}
+                      title="Urutkan berdasarkan Nomor Meja"
+                    />
+                  </th>
+                  <th className="py-3 px-3">
+                    <SortableHeaderButton
+                      label="NIM"
+                      column="nim"
+                      activeField={sortField}
+                      direction={sortDir}
+                      onSort={handleSortHeader}
+                    />
+                  </th>
+                  <th className="py-3 px-3">
+                    <SortableHeaderButton
+                      label="Nama Praktikan"
+                      column="name"
+                      activeField={sortField}
+                      direction={sortDir}
+                      onSort={handleSortHeader}
+                    />
+                  </th>
                   {taskNumbers.map((num) => (
                     <th key={num} className="py-3 px-2 text-center">
                       T{num}
@@ -311,12 +383,13 @@ export function ModuleRecapView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
-                {recap.students.map((st, idx) => {
+                {sortedStudents.map((st, idx) => {
+                  const seatNo = seatNumberById.get(st.studentId) ?? idx + 1;
                   const doneSet = new Set(st.completedTasks);
                   const isFull = st.score >= 100;
                   return (
                     <tr key={st.studentId} className="hover:bg-slate-50/80 transition">
-                      <td className="py-2.5 px-4 text-slate-400 text-xs">{idx + 1}</td>
+                      <td className="py-2.5 px-4 text-slate-400 text-xs font-mono">{seatNo}</td>
                       <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{st.nim}</td>
                       <td className="py-2.5 px-3 font-semibold text-slate-900">{st.name}</td>
                       {taskNumbers.map((num) => (

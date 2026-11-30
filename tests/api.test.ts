@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { createApp } from '../server/app';
 import { createNodeDb } from '../server/db/node';
 import { calcAverage, calcModuleScore, pointsPerTask } from '../server/lib/scoring';
+import { nextSortState, sortByStudentField } from '../src/lib/sort';
 
 function extractCookie(res: Response): string {
   const raw = res.headers.get('set-cookie') || '';
@@ -21,6 +22,54 @@ describe('Scoring helpers (PRD FR-MOD-02 — Ceiling / Integer Only)', () => {
     expect(calcModuleScore(6, 6)).toBe(100);
     expect(calcAverage([75, 100])).toBe(88);
     expect(calcAverage([25, 0])).toBe(13);
+  });
+});
+
+describe('Student sort helpers (Meja / NIM / Nama · Asc / Desc)', () => {
+  const sample = [
+    { id: 's1', seat: 1, nim: '13020230002', name: 'Citra' },
+    { id: 's2', seat: 2, nim: '13020230010', name: 'Alya' },
+    { id: 's3', seat: 3, nim: '13020230001', name: 'Budi' },
+  ];
+
+  it('sorts by seat, nim (numeric-aware), and name in asc and desc order', () => {
+    expect(sortByStudentField(sample, (s) => s.seat, 'seat', 'asc').map((s) => s.seat)).toEqual([
+      1, 2, 3,
+    ]);
+    expect(sortByStudentField(sample, (s) => s.seat, 'seat', 'desc').map((s) => s.seat)).toEqual([
+      3, 2, 1,
+    ]);
+
+    expect(sortByStudentField(sample, (s) => s.seat, 'nim', 'asc').map((s) => s.nim)).toEqual([
+      '13020230001',
+      '13020230002',
+      '13020230010',
+    ]);
+    expect(sortByStudentField(sample, (s) => s.seat, 'nim', 'desc').map((s) => s.nim)).toEqual([
+      '13020230010',
+      '13020230002',
+      '13020230001',
+    ]);
+
+    expect(sortByStudentField(sample, (s) => s.seat, 'name', 'asc').map((s) => s.name)).toEqual([
+      'Alya',
+      'Budi',
+      'Citra',
+    ]);
+    expect(sortByStudentField(sample, (s) => s.seat, 'name', 'desc').map((s) => s.name)).toEqual([
+      'Citra',
+      'Budi',
+      'Alya',
+    ]);
+
+    expect(nextSortState({ field: 'seat', direction: 'asc' }, 'seat')).toEqual({
+      field: 'seat',
+      direction: 'desc',
+    });
+    expect(nextSortState({ field: 'seat', direction: 'desc' }, 'name')).toEqual({
+      field: 'name',
+      direction: 'asc',
+    });
   });
 });
 
