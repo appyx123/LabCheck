@@ -218,20 +218,26 @@ export async function exportClassRecap(data: ClassRecapData, format: 'xlsx' | 'c
 }
 
 export function buildClassTasksDetailTable(data: ClassRecapData): {
-  headers: string[];
+  groupHeaders: string[];
+  subHeaders: string[];
   rows: Array<Array<string | number>>;
 } {
-  const modTaskHeaders: string[] = [];
+  const groupHeaders: string[] = ['No', 'NIM', 'Nama'];
+  const subHeaders: string[] = ['', '', ''];
   let totalTasksAll = 0;
+
   for (const m of data.modules) {
     totalTasksAll += m.taskCount;
     for (let t = 1; t <= m.taskCount; t += 1) {
-      modTaskHeaders.push(`${m.title} - T${t}`);
+      groupHeaders.push(t === 1 ? m.title : '');
+      subHeaders.push(`T${t}`);
     }
-    modTaskHeaders.push(`${m.title} - Nilai`);
+    groupHeaders.push('');
+    subHeaders.push('Nilai');
   }
 
-  const headers = ['No', 'NIM', 'Nama', ...modTaskHeaders, 'Total Selesai', 'Nilai Akhir'];
+  groupHeaders.push('Total Selesai', 'Nilai Akhir');
+  subHeaders.push('', '');
 
   const rows = data.students.map((st, idx) => {
     const cells: Array<string | number> = [];
@@ -241,10 +247,10 @@ export function buildClassTasksDetailTable(data: ClassRecapData): {
       const doneSet = new Set(st.completedTasksByModule?.[m.id] ?? []);
       for (let t = 1; t <= m.taskCount; t += 1) {
         if (doneSet.has(t)) {
-          cells.push('Selesai');
+          cells.push('✓');
           totalDone += 1;
         } else {
-          cells.push('Tidak');
+          cells.push('');
         }
       }
       cells.push(st.scoresByModule[m.id] ?? 0);
@@ -253,12 +259,12 @@ export function buildClassTasksDetailTable(data: ClassRecapData): {
     return [idx + 1, st.nim, st.name, ...cells, `${totalDone}/${totalTasksAll}`, st.finalScore];
   });
 
-  return { headers, rows };
+  return { groupHeaders, subHeaders, rows };
 }
 
 export function buildClassTasksDetailCsv(data: ClassRecapData): string {
-  const { headers, rows } = buildClassTasksDetailTable(data);
-  return toSemicolonCsv(headers, rows);
+  const { groupHeaders, subHeaders, rows } = buildClassTasksDetailTable(data);
+  return toSemicolonCsv(groupHeaders, [subHeaders, ...rows]);
 }
 
 export function exportClassTasksDetailCsv(data: ClassRecapData) {
