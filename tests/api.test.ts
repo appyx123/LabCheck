@@ -3,6 +3,7 @@ import { createApp } from '../server/app';
 import { createNodeDb } from '../server/db/node';
 import { calcAverage, calcModuleScore, pointsPerTask } from '../server/lib/scoring';
 import { nextSortState, sortByStudentField } from '../src/lib/sort';
+import { buildClassTasksDetailCsv } from '../src/lib/spreadsheet';
 
 function extractCookie(res: Response): string {
   const raw = res.headers.get('set-cookie') || '';
@@ -377,9 +378,29 @@ describe('LabCheck Full API (Auth, Isolation, Manual + ICLabs Sync, Board, Recap
     const clsRecap = await (
       await app.request(`/api/classes/${classId}/recap`, { headers: { Cookie: u.cookie } })
     ).json();
-    expect(clsRecap.students.find((s: { nim: string }) => s.nim === '001').finalScore).toBe(75);
-    expect(clsRecap.students.find((s: { nim: string }) => s.nim === '002').finalScore).toBe(13);
+    const alyaRecap = clsRecap.students.find((s: { nim: string }) => s.nim === '001');
+    const bimaRecap = clsRecap.students.find((s: { nim: string }) => s.nim === '002');
+    expect(alyaRecap.finalScore).toBe(75);
+    expect(bimaRecap.finalScore).toBe(13);
     expect(clsRecap.summary.classAverage).toBe(44);
+
+    // completedTasksByModule includes exact per-task arrays (pruned after taskCount shrink)
+    expect(alyaRecap.completedTasksByModule[m1.id]).toEqual([1, 2, 3, 4]);
+    expect(alyaRecap.completedTasksByModule[m2.id]).toEqual([1, 2]);
+    expect(bimaRecap.completedTasksByModule[m1.id]).toEqual([1]);
+    expect(bimaRecap.completedTasksByModule[m2.id]).toEqual([]);
+
+    // Detailed per-course tasks CSV export (Selesai / Tidak per T1..Tn across all modules)
+    const detailCsvLines = buildClassTasksDetailCsv(clsRecap).trim().split('\r\n');
+    expect(detailCsvLines[0]).toBe(
+      'No;NIM;Nama;Modul 1 - T1;Modul 1 - T2;Modul 1 - T3;Modul 1 - T4;Modul 1 - Nilai;Modul 2 - T1;Modul 2 - T2;Modul 2 - T3;Modul 2 - T4;Modul 2 - Nilai;Total Selesai;Nilai Akhir'
+    );
+    expect(detailCsvLines[1]).toBe(
+      '1;001;Alya Rahma;Selesai;Selesai;Selesai;Selesai;100;Selesai;Selesai;Tidak;Tidak;50;6/8;75'
+    );
+    expect(detailCsvLines[2]).toBe(
+      '2;002;Bima;Selesai;Tidak;Tidak;Tidak;25;Tidak;Tidak;Tidak;Tidak;0;1/8;13'
+    );
   });
 
   it('handles large bulk student insert (>80) and batch update (>50) cleanly', async () => {

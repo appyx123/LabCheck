@@ -39,6 +39,7 @@ import {
 import {
   exportClassRecap,
   exportClassReportRecap,
+  exportClassTasksDetailCsv,
   parseStudentsFile,
   type StudentImportPreview,
 } from '../lib/spreadsheet';
@@ -1317,6 +1318,17 @@ export function ClassWorkspace({
                         >
                           <Download className="w-4 h-4 text-slate-500" />
                           CSV
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportClassTasksDetailCsv({ ...recap, students: sortedRecapStudents })
+                          }
+                          title="Export CSV berisi rincian status Selesai/Tidak setiap tugas (T1..Tn) seluruh modul"
+                          className="min-h-[42px] px-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 hover:bg-indigo-100/70 text-indigo-800 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-2xs transition"
+                        >
+                          <Download className="w-4 h-4 text-indigo-600" />
+                          CSV Detail Tugas
                         </button>
                         <button
                           type="button"

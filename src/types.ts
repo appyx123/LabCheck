@@ -139,6 +139,7 @@ export interface ClassRecapData {
     name: string;
     status: string;
     scoresByModule: Record<string, number>;
+    completedTasksByModule: Record<string, number[]>;
     finalScore: number;
   }>;
 }

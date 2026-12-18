@@ -217,6 +217,55 @@ export async function exportClassRecap(data: ClassRecapData, format: 'xlsx' | 'c
   XLSX.writeFile(wb, `${baseName}.xlsx`);
 }
 
+export function buildClassTasksDetailTable(data: ClassRecapData): {
+  headers: string[];
+  rows: Array<Array<string | number>>;
+} {
+  const modTaskHeaders: string[] = [];
+  let totalTasksAll = 0;
+  for (const m of data.modules) {
+    totalTasksAll += m.taskCount;
+    for (let t = 1; t <= m.taskCount; t += 1) {
+      modTaskHeaders.push(`${m.title} - T${t}`);
+    }
+    modTaskHeaders.push(`${m.title} - Nilai`);
+  }
+
+  const headers = ['No', 'NIM', 'Nama', ...modTaskHeaders, 'Total Selesai', 'Nilai Akhir'];
+
+  const rows = data.students.map((st, idx) => {
+    const cells: Array<string | number> = [];
+    let totalDone = 0;
+
+    for (const m of data.modules) {
+      const doneSet = new Set(st.completedTasksByModule?.[m.id] ?? []);
+      for (let t = 1; t <= m.taskCount; t += 1) {
+        if (doneSet.has(t)) {
+          cells.push('Selesai');
+          totalDone += 1;
+        } else {
+          cells.push('Tidak');
+        }
+      }
+      cells.push(st.scoresByModule[m.id] ?? 0);
+    }
+
+    return [idx + 1, st.nim, st.name, ...cells, `${totalDone}/${totalTasksAll}`, st.finalScore];
+  });
+
+  return { headers, rows };
+}
+
+export function buildClassTasksDetailCsv(data: ClassRecapData): string {
+  const { headers, rows } = buildClassTasksDetailTable(data);
+  return toSemicolonCsv(headers, rows);
+}
+
+export function exportClassTasksDetailCsv(data: ClassRecapData) {
+  const baseName = `tugas-detail-${safeFilename(data.class.title)}`;
+  downloadCsvString(buildClassTasksDetailCsv(data), `${baseName}.csv`);
+}
+
 export async function exportReportRecap(data: ReportRecapData, format: 'xlsx' | 'csv') {
   const headers = ['No', 'NIM', 'Nama', 'Status Laporan', 'Nilai'];
   const rows = data.students.map((st, idx) => [

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CloudDownload,
   Copy,
+  Download,
   Edit3,
   KeyRound,
   Layers,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isAbortError } from '../lib/api';
+import { exportClassTasksDetailCsv } from '../lib/spreadsheet';
 import type { ClassItem, User } from '../types';
 import { Modal } from './Modal';
 
@@ -60,6 +62,7 @@ export function ClassesDashboard({ user, onLogout, onOpenClass }: ClassesDashboa
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joinError, setJoinError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [exportingClassId, setExportingClassId] = useState<string | null>(null);
 
   async function loadClasses(signal?: AbortSignal) {
     setError('');
@@ -197,6 +200,20 @@ export function ClassesDashboard({ user, onLogout, onOpenClass }: ClassesDashboa
       setTimeout(() => setCopiedId((prev) => (prev === cls.id ? null : prev)), 1800);
     } catch {
       // Fallback ignored if clipboard blocked
+    }
+  }
+
+  async function handleExportTasksCsv(cls: ClassItem) {
+    if (exportingClassId) return;
+    setError('');
+    setExportingClassId(cls.id);
+    try {
+      const recapData = await api.getClassRecap(cls.id);
+      exportClassTasksDetailCsv(recapData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengekspor CSV tugas mata kuliah.');
+    } finally {
+      setExportingClassId(null);
     }
   }
 
@@ -554,6 +571,22 @@ export function ClassesDashboard({ user, onLogout, onOpenClass }: ClassesDashboa
                             Salin Kode
                           </button>
                         )}
+                        <button
+                          type="button"
+                          disabled={exportingClassId === cls.id}
+                          onClick={() => {
+                            setMenuOpenId(null);
+                            void handleExportTasksCsv(cls);
+                          }}
+                          className="w-full min-h-[42px] px-3.5 text-left text-sm font-medium text-indigo-700 hover:bg-indigo-50/70 disabled:opacity-50 flex items-center gap-2.5 transition"
+                        >
+                          {exportingClassId === cls.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                          ) : (
+                            <Download className="w-4 h-4 text-indigo-500" />
+                          )}
+                          Export CSV Tugas
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEdit(cls)}

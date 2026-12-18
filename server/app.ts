@@ -1920,23 +1920,31 @@ export function createApp(options: CreateAppOptions = {}) {
         : [];
 
     const modTaskCountMap = new Map(modRows.map((m) => [m.id, m.taskCount]));
-    // key: `${studentId}:${moduleId}` -> count
-    const counts = new Map<string, number>();
+    // key: `${studentId}:${moduleId}` -> Set<taskNumber>
+    const tasksByStudentMod = new Map<string, Set<number>>();
     for (const comp of completionRows) {
       const maxTasks = modTaskCountMap.get(comp.moduleId) ?? 0;
       if (comp.taskNumber >= 1 && comp.taskNumber <= maxTasks) {
         const key = `${comp.studentId}:${comp.moduleId}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+        let set = tasksByStudentMod.get(key);
+        if (!set) {
+          set = new Set<number>();
+          tasksByStudentMod.set(key, set);
+        }
+        set.add(comp.taskNumber);
       }
     }
 
     const studentRecap = studentRows.map((st) => {
       const scoresByModule: Record<string, number> = {};
+      const completedTasksByModule: Record<string, number[]> = {};
       const moduleScores: number[] = [];
 
       for (const m of modRows) {
-        const done = counts.get(`${st.id}:${m.id}`) ?? 0;
-        const score = calcModuleScore(done, m.taskCount);
+        const doneSet = tasksByStudentMod.get(`${st.id}:${m.id}`);
+        const completedTasks = doneSet ? Array.from(doneSet).sort((a, b) => a - b) : [];
+        completedTasksByModule[m.id] = completedTasks;
+        const score = calcModuleScore(completedTasks.length, m.taskCount);
         scoresByModule[m.id] = score;
         moduleScores.push(score);
       }
@@ -1949,6 +1957,7 @@ export function createApp(options: CreateAppOptions = {}) {
         name: st.name,
         status: st.status,
         scoresByModule,
+        completedTasksByModule,
         finalScore,
       };
     });
