@@ -391,14 +391,12 @@ describe('LabCheck Full API (Auth, Isolation, Manual + ICLabs Sync, Board, Recap
     expect(bimaRecap.completedTasksByModule[m2.id]).toEqual([]);
 
     // Detailed per-course tasks CSV export:
-    // Row 1: module titles, Row 2: T1..Tn + Nilai, Data rows: ✓ when done else blank
+    // Comma-delimited, Row 1: module titles, Row 2: T1..Tn, Data rows: ✓ when done else blank (no Nilai/Total)
     const detailCsvLines = buildClassTasksDetailCsv(clsRecap).trim().split('\r\n');
-    expect(detailCsvLines[0]).toBe(
-      'No;NIM;Nama;Modul 1;;;;;Modul 2;;;;;Total Selesai;Nilai Akhir'
-    );
-    expect(detailCsvLines[1]).toBe(';;;T1;T2;T3;T4;Nilai;T1;T2;T3;T4;Nilai;;');
-    expect(detailCsvLines[2]).toBe('1;001;Alya Rahma;✓;✓;✓;✓;100;✓;✓;;;50;6/8;75');
-    expect(detailCsvLines[3]).toBe('2;002;Bima;✓;;;;25;;;;;0;1/8;13');
+    expect(detailCsvLines[0]).toBe('No,NIM,Nama,Modul 1,,,,Modul 2,,,');
+    expect(detailCsvLines[1]).toBe(',,,T1,T2,T3,T4,T1,T2,T3,T4');
+    expect(detailCsvLines[2]).toBe('1,001,Alya Rahma,✓,✓,✓,✓,✓,✓,,');
+    expect(detailCsvLines[3]).toBe('2,002,Bima,✓,,,,,,,');
   });
 
   it('handles large bulk student insert (>80) and batch update (>50) cleanly', async () => {

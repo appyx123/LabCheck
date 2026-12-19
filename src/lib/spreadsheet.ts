@@ -132,16 +132,24 @@ function downloadCsvString(csvContent: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-function toSemicolonCsv(headers: string[], rows: Array<Array<string | number>>): string {
+function toDelimitedCsv(
+  headers: string[],
+  rows: Array<Array<string | number>>,
+  delimiter: ',' | ';'
+): string {
   const escape = (val: string | number) => {
     const s = String(val ?? '');
-    return s.includes(';') || s.includes('"') || s.includes('\n')
+    return s.includes(delimiter) || s.includes('"') || s.includes('\n')
       ? `"${s.replaceAll('"', '""')}"`
       : s;
   };
-  const lines = [headers.map(escape).join(';')];
-  for (const r of rows) lines.push(r.map(escape).join(';'));
+  const lines = [headers.map(escape).join(delimiter)];
+  for (const r of rows) lines.push(r.map(escape).join(delimiter));
   return lines.join('\r\n') + '\r\n';
+}
+
+function toSemicolonCsv(headers: string[], rows: Array<Array<string | number>>): string {
+  return toDelimitedCsv(headers, rows, ';');
 }
 
 export async function exportModuleRecap(data: ModuleRecapData, format: 'xlsx' | 'csv') {
@@ -224,39 +232,25 @@ export function buildClassTasksDetailTable(data: ClassRecapData): {
 } {
   const groupHeaders: string[] = ['No', 'NIM', 'Nama'];
   const subHeaders: string[] = ['', '', ''];
-  let totalTasksAll = 0;
 
   for (const m of data.modules) {
-    totalTasksAll += m.taskCount;
     for (let t = 1; t <= m.taskCount; t += 1) {
       groupHeaders.push(t === 1 ? m.title : '');
       subHeaders.push(`T${t}`);
     }
-    groupHeaders.push('');
-    subHeaders.push('Nilai');
   }
-
-  groupHeaders.push('Total Selesai', 'Nilai Akhir');
-  subHeaders.push('', '');
 
   const rows = data.students.map((st, idx) => {
     const cells: Array<string | number> = [];
-    let totalDone = 0;
 
     for (const m of data.modules) {
       const doneSet = new Set(st.completedTasksByModule?.[m.id] ?? []);
       for (let t = 1; t <= m.taskCount; t += 1) {
-        if (doneSet.has(t)) {
-          cells.push('✓');
-          totalDone += 1;
-        } else {
-          cells.push('');
-        }
+        cells.push(doneSet.has(t) ? '✓' : '');
       }
-      cells.push(st.scoresByModule[m.id] ?? 0);
     }
 
-    return [idx + 1, st.nim, st.name, ...cells, `${totalDone}/${totalTasksAll}`, st.finalScore];
+    return [idx + 1, st.nim, st.name, ...cells];
   });
 
   return { groupHeaders, subHeaders, rows };
@@ -264,7 +258,7 @@ export function buildClassTasksDetailTable(data: ClassRecapData): {
 
 export function buildClassTasksDetailCsv(data: ClassRecapData): string {
   const { groupHeaders, subHeaders, rows } = buildClassTasksDetailTable(data);
-  return toSemicolonCsv(groupHeaders, [subHeaders, ...rows]);
+  return toDelimitedCsv(groupHeaders, [subHeaders, ...rows], ',');
 }
 
 export function exportClassTasksDetailCsv(data: ClassRecapData) {
